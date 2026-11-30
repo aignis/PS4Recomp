@@ -464,7 +464,8 @@ func (l *Arm64Lifter) liftVphminposuw(inst disasm.Instruction, nextPC uint64, li
 		"    str x16, [sp, #-16]!",
 		// Find min unsigned 16-bit word
 		fmt.Sprintf("    uminv h20, %s.8h", sLow),
-		fmt.Sprintf("    mov   %s.h[0], v20.h[0]", dLowV),
+		// me1: dst.h[0] is written after the index search; with dst == src the search used to
+		// read the already-overwritten word 0 and always reported index 0.
 		// Search for index
 		"    umov  w17, v20.h[0]",
 		"    mov   v20.h[1], wzr",
@@ -481,6 +482,7 @@ func (l *Arm64Lifter) liftVphminposuw(inst disasm.Instruction, nextPC uint64, li
 		)
 	}
 	lines = append(lines,
+		fmt.Sprintf("    mov   %s.h[0], v20.h[0]", dLowV),
 		fmt.Sprintf("    mov   %s.h[1], v20.h[1]", dLowV),
 		fmt.Sprintf("    mov   %s.s[1], wzr", dLowV),
 		fmt.Sprintf("    mov   %s.d[1], xzr", dLowV),
@@ -812,14 +814,11 @@ func (l *Arm64Lifter) liftVphsubd(inst disasm.Instruction, nextPC uint64, lines 
 	}
 
 	lines = append(lines,
-		fmt.Sprintf("    trn1 v20.4s, %s.4s, %s.4s", s1LowV, s1LowV),
-		fmt.Sprintf("    trn2 v21.4s, %s.4s, %s.4s", s1LowV, s1LowV),
-		"    sub  v22.4s, v20.4s, v21.4s",
-		fmt.Sprintf("    trn1 v20.4s, %s.4s, %s.4s", s2Low, s2Low),
-		fmt.Sprintf("    trn2 v21.4s, %s.4s, %s.4s", s2Low, s2Low),
-		"    sub  v23.4s, v20.4s, v21.4s",
-		fmt.Sprintf("    mov  %s.d[0], v22.d[0]", dLowV),
-		fmt.Sprintf("    mov  %s.d[1], v23.d[0]", dLowV),
+		// me1: dst = {s1[0]-s1[1], s1[2]-s1[3], s2[0]-s2[1], s2[2]-s2[3]}. The previous trn1/trn2
+		// pairing produced {s1[0]-s1[1], s1[0]-s1[1], ...} (lanes 1 and 3 wrong).
+		fmt.Sprintf("    uzp1 v20.4s, %s.4s, %s.4s", s1LowV, s2Low),
+		fmt.Sprintf("    uzp2 v21.4s, %s.4s, %s.4s", s1LowV, s2Low),
+		fmt.Sprintf("    sub  %s.4s, v20.4s, v21.4s", dLowV),
 	)
 	if isAvx {
 		lines = append(lines, fmt.Sprintf("    movi %s.16b, #0", dHighV))

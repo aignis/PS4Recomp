@@ -1186,6 +1186,13 @@ func (l *Arm64Lifter) liftCvtdq(inst disasm.Instruction, nextPC uint64, lines []
 			lines = append(lines, "    ldr d30, [x28, x16]")
 		} else {
 			lines = append(lines, "    ldr q30, [x28, x16]")
+			// me1: a 256-bit memory source never had its upper half loaded (sHighV stayed v31,
+			// garbage). It goes to v28, which packedFpToInt32X86 does not use as scratch.
+			if dstYmm && (op == x86asm.CVTDQ2PS || op == x86asm.VCVTDQ2PS || op == x86asm.CVTTPS2DQ ||
+				op == x86asm.VCVTTPS2DQ || op == x86asm.CVTPS2DQ || op == x86asm.VCVTPS2DQ) {
+				lines = append(lines, "    add x17, x16, #16", "    ldr q28, [x28, x17]")
+				sHighV = "v28"
+			}
 			if op == x86asm.CVTTPD2DQ || op == x86asm.VCVTTPD2DQ || op == x86asm.CVTPD2PS || op == x86asm.VCVTPD2PS {
 				// If AVX instruction operating on YMM memory (256-bit to 128-bit)
 				// For memory operands, x86asm doesn't have YMM register for src, but we check if dst is YMM or prefix is 256-bit
@@ -1210,9 +1217,23 @@ func (l *Arm64Lifter) liftCvtdq(inst disasm.Instruction, nextPC uint64, lines []
 
 	case x86asm.CVTTPS2DQ, x86asm.VCVTTPS2DQ, x86asm.CVTPS2DQ, x86asm.VCVTPS2DQ:
 		trunc := op == x86asm.CVTTPS2DQ || op == x86asm.VCVTTPS2DQ
-		lines = append(lines, packedFpToInt32X86(dLowV, sLowV, trunc)...)
+		// me1: packedFpToInt32X86 writes its NaN mask to v30 before converting, so a memory source
+		// (loaded into v30) was replaced by the mask. Move it out of the way first.
+		lowS := sLowV
+		if lowS == "v30" {
+			lines = append(lines, "    mov v29.16b, v30.16b")
+			lowS = "v29"
+		}
+		// The low conversion uses v29-v31 as scratch: an upper source held there (YMM13-15)
+		// is saved in v28 first.
+		highS := sHighV
+		if isYmm && (highS == "v29" || highS == "v30" || highS == "v31") {
+			lines = append(lines, fmt.Sprintf("    mov v28.16b, %s.16b", highS))
+			highS = "v28"
+		}
+		lines = append(lines, packedFpToInt32X86(dLowV, lowS, trunc)...)
 		if isYmm {
-			lines = append(lines, packedFpToInt32X86(dHighV, sHighV, trunc)...)
+			lines = append(lines, packedFpToInt32X86(dHighV, highS, trunc)...)
 		} else if isAvx {
 			lines = append(lines, fmt.Sprintf("    movi %s.16b, #0", dHighV))
 		}

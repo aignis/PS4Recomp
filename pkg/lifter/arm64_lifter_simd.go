@@ -2079,6 +2079,9 @@ func (l *Arm64Lifter) liftRcp(inst disasm.Instruction, nextPC uint64, lines []st
 	}
 
 	if isScalar {
+		// me1: the reciprocal is computed before dst is overwritten with src1; with dst == src2
+		// (vrcpss xmm1, xmm0, xmm1) the old order took the reciprocal of src1.
+		lines = append(lines, x86Recip(false, "v16", sLowV)...)
 		if isAvx {
 			if s1Reg, okS1 := inst.Inst.Args[1].(x86asm.Reg); okS1 {
 				if _, _, _, s1Low, _, _, _, okS1D := getVectorDesc(s1Reg); okS1D && dLowV != s1Low {
@@ -2086,7 +2089,6 @@ func (l *Arm64Lifter) liftRcp(inst disasm.Instruction, nextPC uint64, lines []st
 				}
 			}
 		}
-		lines = append(lines, x86Recip(false, "v16", sLowV)...)
 		lines = append(lines, fmt.Sprintf("    mov %s.s[0], v16.s[0]", dLowV))
 		if isAvx {
 			lines = append(lines, fmt.Sprintf("    movi %s.16b, #0", dHighV))
@@ -2811,8 +2813,9 @@ func (l *Arm64Lifter) liftVpermil(inst disasm.Instruction, nextPC uint64, isDoub
 			lines = append(lines, fmt.Sprintf("    mov %s.16b, v18.16b", dLowV))
 
 			if isYmm {
-				lines = append(lines, fmt.Sprintf("    mov v19.d[0], %s.d[%d]", sHigh, sel0))
-				lines = append(lines, fmt.Sprintf("    mov v19.d[1], %s.d[%d]", sHigh, sel1))
+				// me1: the upper 128-bit lane is selected by imm8 bits 2 and 3 (not 0 and 1)
+				lines = append(lines, fmt.Sprintf("    mov v19.d[0], %s.d[%d]", sHigh, (imm8>>2)&1))
+				lines = append(lines, fmt.Sprintf("    mov v19.d[1], %s.d[%d]", sHigh, (imm8>>3)&1))
 				lines = append(lines, fmt.Sprintf("    mov %s.16b, v19.16b", dHighV))
 			} else {
 				lines = append(lines, fmt.Sprintf("    movi %s.16b, #0", dHighV))
@@ -3518,7 +3521,12 @@ func (l *Arm64Lifter) liftFpVectorCmp(inst disasm.Instruction, nextPC uint64, li
 		return lines, nil
 	}
 
-	pred := uint8(imm) & 7
+	// me1: AVX predicates 8-31 were folded onto 0-7 (imm & 7), so e.g. TRUE_UQ (0xf) became ORD
+	// and failed on NaN lanes. Bit 4 only selects signaling/quiet behaviour (same result).
+	pred := uint8(imm) & 0xf
+	if !isAvx {
+		pred &= 7
+	}
 	lane := "4s"
 	if isDouble {
 		lane = "2d"
@@ -3560,6 +3568,33 @@ func (l *Arm64Lifter) liftFpVectorCmp(inst disasm.Instruction, nextPC uint64, li
 				fmt.Sprintf("    fcmeq v29.%s, %s.%s, %s.%s", lane, op2V, lane, op2V, lane),
 				fmt.Sprintf("    and %s.16b, v28.16b, v29.16b", targetV),
 			)
+		case 8, 12: // EQ_UQ: !(op1 < op2 || op1 > op2);  NEQ_OQ: op1 < op2 || op1 > op2
+			lines = append(lines,
+				fmt.Sprintf("    fcmgt v29.%s, %s.%s, %s.%s", lane, op1V, lane, op2V, lane),
+				fmt.Sprintf("    fcmgt v28.%s, %s.%s, %s.%s", lane, op2V, lane, op1V, lane),
+				fmt.Sprintf("    orr %s.16b, v28.16b, v29.16b", targetV),
+			)
+			if pred == 8 {
+				lines = append(lines, fmt.Sprintf("    mvn %s.16b, %s.16b", targetV, targetV))
+			}
+		case 9: // NGE_US: !(op1 >= op2)
+			lines = append(lines,
+				fmt.Sprintf("    fcmge %s.%s, %s.%s, %s.%s", targetV, lane, op1V, lane, op2V, lane),
+				fmt.Sprintf("    mvn %s.16b, %s.16b", targetV, targetV),
+			)
+		case 10: // NGT_US: !(op1 > op2)
+			lines = append(lines,
+				fmt.Sprintf("    fcmgt %s.%s, %s.%s, %s.%s", targetV, lane, op1V, lane, op2V, lane),
+				fmt.Sprintf("    mvn %s.16b, %s.16b", targetV, targetV),
+			)
+		case 11: // FALSE_OQ
+			lines = append(lines, fmt.Sprintf("    movi %s.16b, #0", targetV))
+		case 13: // GE_OS: op1 >= op2
+			lines = append(lines, fmt.Sprintf("    fcmge %s.%s, %s.%s, %s.%s", targetV, lane, op1V, lane, op2V, lane))
+		case 14: // GT_OS: op1 > op2
+			lines = append(lines, fmt.Sprintf("    fcmgt %s.%s, %s.%s, %s.%s", targetV, lane, op1V, lane, op2V, lane))
+		case 15: // TRUE_UQ
+			lines = append(lines, fmt.Sprintf("    movi %s.16b, #0xff", targetV))
 		}
 	}
 
