@@ -26,6 +26,8 @@ type ResolvedJumpTable struct {
 	TableAddr uint64
 	BaseAddr  uint64
 	Count     int
+	// IndexMask filters holes in a bounded AND-indexed table; zero means no filter.
+	IndexMask uint64
 	// Cap bounds the scan of a table whose length is not proven (Count <= 0): the scan still
 	// stops at the first entry that does not look like a target of the function, but reads
 	// no more than Cap entries (see byteIndexCap). 0 = no cap besides maxJumpTableEntries.
@@ -251,6 +253,7 @@ func matchJumpTable(
 					Format:    TableFormatAbs64,
 					TableAddr: tableAddr,
 					Count:     count,
+					IndexMask: switchIndexMask(window[:n-1], mem.Index),
 					Cap:       capOf(window[:n-1], mem.Index),
 				}, true
 			}
@@ -282,6 +285,7 @@ func matchJumpTable(
 							Format:    TableFormatAbs64,
 							TableAddr: tableAddr,
 							Count:     count,
+							IndexMask: switchIndexMask(window[:i], mem.Index),
 							Cap:       capOf(window[:i], mem.Index),
 						}, true
 					}
@@ -409,6 +413,7 @@ func matchJumpTable(
 		TableAddr: tableAddr,
 		BaseAddr:  baseAddr,
 		Count:     count,
+		IndexMask: switchIndexMask(window[:loadIdx], idxReg),
 		Cap:       capOf(window[:loadIdx], idxReg),
 	}, true
 }
@@ -608,9 +613,12 @@ func switchTableCountKill(window []Instruction, idxReg x86asm.Reg) (int, bool, x
 		if inst.Op == x86asm.AND {
 			if dst, ok := inst.Args[0].(x86asm.Reg); ok && sameGPR(dst, idxReg) {
 				if imm, ok := instImm(inst.Args[1]); ok && imm > 0 && imm < maxJumpTableEntries {
-					if (imm & (imm + 1)) == 0 {
-						return int(imm + 1), false, idxReg
+					if imm&(imm+1) != 0 && !fullIndexMaskWrite(dst) {
+						break
 					}
+					// An AND bounds the table span even when the mask has holes.
+					// readResolvedTargets filters the unreachable indices.
+					return int(imm + 1), false, idxReg
 				}
 				break
 			}
@@ -669,6 +677,36 @@ func switchTableCountKill(window []Instruction, idxReg x86asm.Reg) (int, bool, x
 	}
 
 	return 0, i >= 0, idxReg
+}
+
+// A 32-bit mask zero-extends the result; a partial-register write does not bound
+// the full address index and must not justify sparse-table recovery.
+func fullIndexMaskWrite(dst x86asm.Reg) bool {
+	return dst >= x86asm.EAX && dst <= x86asm.R15L || dst >= x86asm.RAX && dst <= x86asm.R15
+}
+
+// switchIndexMask finds the AND defining an index in the current straight-line run.
+// Register copies are transparent; any other write invalidates an older mask.
+func switchIndexMask(window []Instruction, idx x86asm.Reg) uint64 {
+	for i := len(window) - 1; i >= 0; i-- {
+		inst := window[i].Inst
+		if !modifiesReg(inst, idx) {
+			continue
+		}
+		if inst.Op == x86asm.AND && fullIndexMaskWrite(inst.Args[0].(x86asm.Reg)) {
+			if imm, ok := instImm(inst.Args[1]); ok && imm > 0 && imm < maxJumpTableEntries {
+				return uint64(imm)
+			}
+		}
+		if inst.Op == x86asm.MOV {
+			if src, ok := inst.Args[1].(x86asm.Reg); ok && gprFamily(src) != 0 {
+				idx = src
+				continue
+			}
+		}
+		return 0
+	}
+	return 0
 }
 
 // byteIndexCap returns 256 when the index register of a jump table was last written by a
@@ -742,6 +780,9 @@ func (d *Disassembler) readResolvedTargets(sw ResolvedJumpTable, fnStart, fnEnd 
 	seen := make(map[uint64]struct{}, 8)
 
 	for i := 0; i < limit; i++ {
+		if sw.IndexMask != 0 && uint64(i)&sw.IndexMask != uint64(i) {
+			continue
+		}
 		off := sw.TableAddr + uint64(i)*entrySize
 		if off+entrySize > uint64(len(img)) {
 			break
