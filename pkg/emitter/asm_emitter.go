@@ -471,6 +471,9 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	w.WriteString(" (")
 	w.WriteString(strconv.Itoa(len(chunkAddrs)))
 	w.WriteString(" functions)\n")
+	if l.SafeDispatchEnabled() {
+		w.WriteString("// LIFT_SAFE_DISPATCH_ABI 1 CONSERVATIVE_FLAGS\n")
+	}
 	w.WriteString(guestTextSection)
 	w.WriteString("\n.p2align 2\n\n")
 

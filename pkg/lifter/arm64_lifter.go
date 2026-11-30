@@ -197,10 +197,41 @@ type Arm64Lifter struct {
 	cpol carryPol
 	// noTSO turns off acquire/release for non-stack guest memory (see arm64_lifter_tso.go).
 	noTSO bool
+	// safeDispatch is an opt-in ABI requiring conservative flags and a live owner frame.
+	safeDispatch bool
+	currentSite  uint64
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
 	textCache map[x86asm.Inst]string
+}
+
+// ConfigureSafeDispatch freezes the typed dispatch ABI before translation starts.
+// It is disabled by default; enabling it requires matching immutable metadata and runtime.
+func (l *Arm64Lifter) ConfigureSafeDispatch(enabled bool) error {
+	if l.currentFn != nil {
+		return fmt.Errorf("safe dispatch configuration is frozen after translation starts")
+	}
+	l.safeDispatch = enabled
+	return nil
+}
+
+// SafeDispatchEnabled reports the frozen code-generation ABI.
+func (l *Arm64Lifter) SafeDispatchEnabled() bool { return l.safeDispatch }
+
+func (l *Arm64Lifter) safeTransfer(lines []string, fn *disasm.Function, site uint64, call bool) ([]string, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("safe dispatch requires an explicit function owner")
+	}
+	lines = append(lines, l.normalizeCarry()...)
+	lines = append(lines, loadImm64("x1", fn.EntryAddr)...)
+	lines = append(lines, loadImm64("x2", site)...)
+	if call {
+		lines = append(lines, "    bl _lift_safe_call")
+	} else {
+		lines = append(lines, "    b _lift_safe_jump_live")
+	}
+	return lines, nil
 }
 
 // instText returns the x86 text of inst for the assembly comment, cached per encoding.
@@ -250,7 +281,7 @@ func (l *Arm64Lifter) normalizeCarry() []string {
 // EndBlock returns the code that ends a block falling through from its last instruction:
 // the next block starts in the carrySub sense, so C is inverted when CF is live there.
 func (l *Arm64Lifter) EndBlock(last disasm.Instruction) []string {
-	if l == nil || last.CarryDead {
+	if l == nil || (!l.safeDispatch && last.CarryDead) {
 		return nil
 	}
 	return l.normalizeCarry()
@@ -277,6 +308,13 @@ func (l *Arm64Lifter) branchTo(fn *disasm.Function, target uint64) []string {
 		return []string{"    ldr x30, [sp], #16", "    b _fn_0x" + hexStr(target)}
 	}
 	lines := loadImm64("x0", target)
+	if l.safeDispatch {
+		out, err := l.safeTransfer(lines, fn, l.currentSite, false)
+		if err != nil {
+			panic(err)
+		}
+		return out
+	}
 	return append(lines, "    ldr x30, [sp], #16", "    b _recomp_indirect_jump")
 }
 
@@ -423,8 +461,9 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 		return nil
 	}
 	return &Arm64Lifter{
-		knownFuncs: l.knownFuncs,
-		noTSO:      l.noTSO,
+		knownFuncs:   l.knownFuncs,
+		noTSO:        l.noTSO,
+		safeDispatch: l.safeDispatch,
 	}
 }
 
@@ -802,6 +841,14 @@ func invertArm64Cond(cond string) string {
 // LiftInstructionToBuf translates a single x86 instruction into ARM64 assembly instructions.
 func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint64, fn *disasm.Function, dst []string) ([]string, error) {
 	start := len(dst)
+	if l.safeDispatch && fn == nil {
+		return nil, fmt.Errorf("safe translation requires a function owner")
+	}
+	if l.safeDispatch {
+		inst.SkipFlags = false
+		inst.CarryDead = false
+		inst.OverflowDead = false
+	}
 	lines, err := l.liftInstructionInternal(inst, nextPC, fn, dst)
 	if err == nil && inst.Inst.Op == x86asm.CALL {
 		// Flags are dead after a call (System V ABI); any sense is consistent.
@@ -1061,6 +1108,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		l.currentFn = fn
 		l.cpol = carrySub
 	}
+	l.currentSite = inst.Address
 	op := inst.Inst.Op
 	args := inst.Inst.Args
 	lines := dst
@@ -1253,6 +1301,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		// them) survive the dispatch: the range check saves and restores NZCV, the block compare
 		// chain uses EOR/CBNZ/B.
 		emitLocalJumpTable := func(targetReg string) {
+			if l.safeDispatch {
+				return
+			}
 			if fn == nil || fn.EndAddr <= fn.EntryAddr {
 				return
 			}
@@ -1300,6 +1351,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			if desc, okDesc := arm64RegMap[reg]; okDesc {
 				lines = append(lines, fmt.Sprintf("    mov x0, %s", desc.X))
 				emitLocalJumpTable("x0")
+				if l.safeDispatch {
+					return l.safeTransfer(lines, fn, inst.Address, false)
+				}
 				lines = append(lines, "    ldr x30, [sp], #16")
 				lines = append(lines, "    b _recomp_indirect_jump")
 				return lines, nil
@@ -1309,6 +1363,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, computeEffAddr(mem, nextPC, "x16")...)
 			lines = append(lines, "    ldr x0, [x28, x16]")
 			emitLocalJumpTable("x0")
+			if l.safeDispatch {
+				return l.safeTransfer(lines, fn, inst.Address, false)
+			}
 			lines = append(lines, "    ldr x30, [sp], #16")
 			lines = append(lines, "    b _recomp_indirect_jump")
 			return lines, nil
@@ -1317,6 +1374,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 
 	case x86asm.CALL:
+		if l.safeDispatch {
+			lines = append(lines, l.normalizeCarry()...)
+		}
 		if rel, ok := args[0].(x86asm.Rel); ok {
 			target := uint64(int64(nextPC) + int64(rel))
 			lines = append(lines, "    sub x26, x26, #8")
@@ -1326,6 +1386,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 				lines = append(lines, fmt.Sprintf("    bl _fn_0x%x", target))
 			} else {
 				lines = append(lines, loadImm64("x0", target)...)
+				if l.safeDispatch {
+					return l.safeTransfer(lines, fn, inst.Address, true)
+				}
 				lines = append(lines, "    bl _recomp_indirect_call")
 			}
 			return lines, nil
@@ -1336,6 +1399,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 				lines = append(lines, loadImm64("x16", nextPC)...)
 				lines = append(lines, "    str x16, [x28, x26]")
 				lines = append(lines, fmt.Sprintf("    mov x0, %s", desc.X))
+				if l.safeDispatch {
+					return l.safeTransfer(lines, fn, inst.Address, true)
+				}
 				lines = append(lines, "    bl _recomp_indirect_call")
 				return lines, nil
 			}
@@ -1346,6 +1412,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, "    sub x26, x26, #8")
 			lines = append(lines, loadImm64("x16", nextPC)...)
 			lines = append(lines, "    str x16, [x28, x26]")
+			if l.safeDispatch {
+				return l.safeTransfer(lines, fn, inst.Address, true)
+			}
 			lines = append(lines, "    bl _recomp_indirect_call")
 			return lines, nil
 		}
@@ -1353,6 +1422,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 
 	case x86asm.RET:
+		if l.safeDispatch {
+			lines = append(lines, l.normalizeCarry()...)
+		}
 		lines = append(lines, "    ldr x16, [x28, x26]")
 		lines = append(lines, "    add x26, x26, #8")
 		lines = append(lines, "    ldr x30, [sp], #16")
