@@ -346,6 +346,7 @@ func matchJumpTable(
 
 	// Trace the offset load before addIdx
 	loadIdx := -1
+	baseCopied := false
 	var tableReg, idxReg x86asm.Reg
 	var format JumpTableFormat
 	for i := addIdx - 1; i >= lo; i-- {
@@ -370,8 +371,18 @@ func matchJumpTable(
 				}
 			}
 		}
-		if modifiesReg(inst, offReg) || modifiesReg(inst, baseReg) {
+		if modifiesReg(inst, offReg) {
 			break
+		}
+		if modifiesReg(inst, baseReg) {
+			dst, ok0 := inst.Args[0].(x86asm.Reg)
+			src, ok1 := inst.Args[1].(x86asm.Reg)
+			// A full-width base copy is transparent to the offset slice. Its
+			// value must be proven equal to the table base below.
+			if inst.Op != x86asm.MOV || !ok0 || !ok1 || dst < x86asm.RAX || dst > x86asm.R15 || src < x86asm.RAX || src > x86asm.R15 {
+				break
+			}
+			baseCopied = true
 		}
 	}
 	if loadIdx < 0 {
@@ -391,6 +402,9 @@ func matchJumpTable(
 		return none, false
 	}
 
+	if baseCopied && (!foundBase || codeBase != tableAddr) {
+		return none, false
+	}
 	var baseAddr uint64
 	switch {
 	case sameGPR(baseReg, tableReg):
