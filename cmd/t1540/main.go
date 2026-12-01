@@ -33,7 +33,8 @@ func main() {
 	d, e := disasm.NewDisassembler(loaded)
 	must(e)
 	for _, parts := range [][][2]uint64{{{0x100000, 0x100012}, {0x100020, 0x100020 + uint64(len(a))}}, {{0x200000, 0x200000 + uint64(len(b))}}} {
-		fn := &disasm.Function{UsesYmm:true, EntryAddr: parts[0][0], EndAddr: parts[len(parts)-1][1], Blocks: map[uint64]*disasm.BasicBlock{}, JumpTables: map[uint64][]uint64{}}
+		// Deliberately omit the YMM liveness hint: safe mode must preserve all upper halves.
+		fn := &disasm.Function{UsesYmm: false, EntryAddr: parts[0][0], EndAddr: parts[len(parts)-1][1], Blocks: map[uint64]*disasm.BasicBlock{}, JumpTables: map[uint64][]uint64{}}
 		for _, p := range parts {
 			bb := &disasm.BasicBlock{StartAddr: p[0], EndAddr: p[1]}
 			for pc := p[0]; pc < p[1]; {

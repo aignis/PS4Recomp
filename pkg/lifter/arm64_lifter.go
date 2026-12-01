@@ -865,7 +865,8 @@ func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint6
 		l.cpol = carrySub
 	}
 	if err == nil {
-		lines = fixUpperHalves(inst.Inst, lines, start, fn != nil && fn.UsesYmm)
+		// Typed continuations may have every YMM upper half live, including in XMM-only functions.
+		lines = fixUpperHalves(inst.Inst, lines, start, l.softFlags || (fn != nil && fn.UsesYmm))
 		if !l.noTSO {
 			lines = l.applyTSO(inst, lines, start)
 		}
