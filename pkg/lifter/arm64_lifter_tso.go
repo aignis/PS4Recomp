@@ -344,7 +344,7 @@ func staticNaturalAlignment(inst disasm.Instruction, size int) bool {
 			return false
 		}
 		address := uint64(int64(int32(m.Disp)))
-		if m.Base == x86asm.RIP {
+		if m.Base == x86asm.RIP || (m.Base == 0 && m.Scale == 0) {
 			address += inst.Address + uint64(inst.Inst.Len)
 		}
 		return address&uint64(size-1) == 0

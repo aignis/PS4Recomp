@@ -112,8 +112,8 @@ func TestCmpxchgWideOnlyZF(t *testing.T) {
 	requireInOrder(t, "setb after cmpxchg16b", l[2], "cset w16, cs")
 }
 
-// x86 TSO: non-stack guest memory accesses are acquire loads and release stores; stack and
-// frame accesses and vector accesses stay plain.
+// Explicit scalar guest operands are ordered, including RSP/RBP addresses which may escape.
+// Vector accesses retain their separate lowering.
 func TestTsoOrdering(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -121,15 +121,15 @@ func TestTsoOrdering(t *testing.T) {
 		want    []string // substrings that must appear
 		wantNot []string // substrings that must not appear
 	}{
-		{"load [rdi] is acquire", []byte{0x8b, 0x07}, []string{"ldapr w19, ["}, nil},                       // mov eax,[rdi]
-		{"store [rdi] is release", []byte{0x89, 0x07}, []string{"stlr w19, ["}, nil},                       // mov [rdi],eax
-		{"64-bit load [rsi+8] is acquire", []byte{0x48, 0x8b, 0x46, 0x08}, []string{"ldapr x19, ["}, nil},  // mov rax,[rsi+8]
-		{"byte store [rdi] is release", []byte{0x88, 0x07}, []string{"stlrb w"}, nil},                      // mov [rdi],al
-		{"word load [rdi] is acquire", []byte{0x66, 0x8b, 0x07}, []string{"ldaprh w"}, nil},                // mov ax,[rdi]
-		{"rmw add [rdi],eax", []byte{0x01, 0x07}, []string{"ldapr w", "stlr w"}, nil},                      // add [rdi],eax
-		{"stack load [rsp+8] stays plain", []byte{0x8b, 0x44, 0x24, 0x08}, nil, []string{"ldapr", "ldar"}}, // mov eax,[rsp+8]
-		{"frame store [rbp-4] stays plain", []byte{0x89, 0x45, 0xfc}, nil, []string{"stlr"}},               // mov [rbp-4],eax
-		{"movups load stays plain", []byte{0x0f, 0x10, 0x07}, nil, []string{"ldapr", "ldar"}},              // movups xmm0,[rdi]
+		{"load [rdi] is acquire", []byte{0x8b, 0x07}, []string{"ldapr w19, ["}, nil},                           // mov eax,[rdi]
+		{"store [rdi] is release", []byte{0x89, 0x07}, []string{"stlr w19, ["}, nil},                           // mov [rdi],eax
+		{"64-bit load [rsi+8] is acquire", []byte{0x48, 0x8b, 0x46, 0x08}, []string{"ldapr x19, ["}, nil},      // mov rax,[rsi+8]
+		{"byte store [rdi] is release", []byte{0x88, 0x07}, []string{"stlrb w"}, nil},                          // mov [rdi],al
+		{"word load [rdi] is acquire", []byte{0x66, 0x8b, 0x07}, []string{"ldaprh w"}, nil},                    // mov ax,[rdi]
+		{"rmw add [rdi],eax", []byte{0x01, 0x07}, []string{"ldapr w", "stlr w"}, nil},                          // add [rdi],eax
+		{"stack load [rsp+8] is acquire", []byte{0x8b, 0x44, 0x24, 0x08}, []string{"ldapr", "dmb ishld"}, nil}, // mov eax,[rsp+8]
+		{"frame store [rbp-4] is release", []byte{0x89, 0x45, 0xfc}, []string{"stlr", "dmb ish"}, nil},         // mov [rbp-4],eax
+		{"movups load stays plain", []byte{0x0f, 0x10, 0x07}, nil, []string{"ldapr", "ldar"}},                  // movups xmm0,[rdi]
 	}
 	l := NewArm64Lifter(map[uint64]bool{0x1000: true})
 	for _, c := range cases {
@@ -151,17 +151,53 @@ func TestTsoOrdering(t *testing.T) {
 	}
 }
 
-// LDAPR/STLR fault on an access that crosses a 16-byte boundary (also with FEAT_LSE2): 2-8 byte
-// ordered accesses check bit 4 of the first and last byte's address and take the plain access
-// with a fence instead; byte accesses need no check.
+// Ordered multibyte accesses require natural alignment. Every unaligned offset uses
+// the fenced fallback, including offsets that do not cross a 16-byte boundary.
 func TestTsoSplitAccess(t *testing.T) {
 	l := liftBlock(t, "8b07") // mov eax, [rdi]
-	requireInOrder(t, "load", l[0], "add x7, x16, #3", "eor x7, x7, x16", "tbz x7, #4, L_tso_ok_...",
+	requireInOrder(t, "load", l[0], "and x7, x16, #3", "cbz x7, L_tso_ok_...",
 		"ldr w19, [x28, x16]", "dmb ishld", "b L_tso_done_...", "L_tso_ok_...", "add x7, x28, x16", "ldapr w19, [x7]", "L_tso_done_...")
 	l = liftBlock(t, "48893e") // mov [rsi], rdi
-	requireInOrder(t, "store", l[0], "add x7, x16, #7", "eor x7, x7, x16", "tbz x7, #4, L_tso_ok_...",
+	requireInOrder(t, "store", l[0], "and x7, x16, #7", "cbz x7, L_tso_ok_...",
 		"dmb ish", "str x24, [x28, x16]", "b L_tso_done_...", "L_tso_ok_...", "add x7, x28, x16", "stlr x24, [x7]")
 	l = liftBlock(t, "8807") // mov [rdi], al
 	forbid(t, "byte store", l[0], "tbz ...", "dmb ish")
 	requireInOrder(t, "byte store", l[0], "add x7, x28, x16", "stlrb w19, [x7]")
+}
+
+func TestTsoStaticAlignmentAndFallback(t *testing.T) {
+	for _, c := range []struct {
+		code    string
+		aligned bool
+	}{
+		{"8b05fa000000", true}, // RIP + 0xfa + 6 = 0x1100
+		{"8b05fb000000", false},
+		{"8b042500110000", true}, // absolute SIB disp32
+		{"8b042501110000", false},
+		{"648b042500110000", false}, // FS is not a constant host address
+	} {
+		got := strings.Join(liftBlock(t, c.code)[0], "\n")
+		if !strings.Contains(got, "ldapr") {
+			t.Fatalf("%s: missing acquire: %s", c.code, got)
+		}
+		if strings.Contains(got, "dmb ishld") == c.aligned {
+			t.Errorf("%s: wrong alignment path: %s", c.code, got)
+		}
+	}
+	l := NewArm64Lifter(nil)
+	for _, c := range []struct {
+		op, data string
+		size     int
+	}{
+		{"ldrh", "w19", 2}, {"ldr", "w19", 4}, {"ldr", "x19", 8},
+	} {
+		got := strings.Join(l.orderedAccess("    ", c.op, c.data, "x16", "", "    "+c.op+" "+c.data+", [x28, x16]"), "\n")
+		if !strings.Contains(got, "dmb ishld") || strings.Contains(got, "ldapr") {
+			t.Errorf("no scratch must fence: %s", got)
+		}
+	}
+	got := strings.Join(l.orderedAccessAligned("    ", "ldr", "x19", "x16", "", "unused", true), "\n")
+	if !strings.Contains(got, "add x19, x28, x16") || !strings.Contains(got, "ldapr x19, [x19]") {
+		t.Errorf("destination scratch: %s", got)
+	}
 }
