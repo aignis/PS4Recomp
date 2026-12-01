@@ -9,6 +9,13 @@ import (
 
 // Helper to load context pointer into a GPR (e.g. x16).
 func (l *Arm64Lifter) emitLoadCtxPtr(reg string) []string {
+	if l.softFlags {
+		if reg == "x16" {
+			return []string{"    str x30, [sp, #-16]!", "    bl _recomp_guest_context_v2", "    ldr x30, [sp], #16"}
+		}
+		return []string{"    stp x16, x30, [sp, #-16]!", "    bl _recomp_guest_context_v2", "    mov " + reg + ", x16", "    ldp x16, x30, [sp], #16"}
+	}
+
 	return []string{
 		fmt.Sprintf("    add  %s, x27, #0x70", reg),
 		fmt.Sprintf("    ldr  %s, [x28, %s]", reg, reg),

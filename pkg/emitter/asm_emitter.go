@@ -473,6 +473,9 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	w.WriteString(" functions)\n")
 	if l.SafeDispatchEnabled() {
 		w.WriteString("// LIFT_SAFE_DISPATCH_ABI 1 CONSERVATIVE_FLAGS\n")
+		if l.SoftFlagsEnabled() {
+			w.WriteString("// LIFT_SOFT_FLAGS_ABI 1 CTX_V2_PF_AF\n")
+		}
 	}
 	w.WriteString(guestTextSection)
 	w.WriteString("\n.p2align 2\n\n")

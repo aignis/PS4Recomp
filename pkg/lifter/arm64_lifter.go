@@ -199,6 +199,7 @@ type Arm64Lifter struct {
 	noTSO bool
 	// safeDispatch is an opt-in ABI requiring conservative flags and a live owner frame.
 	safeDispatch bool
+	softFlags    bool
 	currentSite  uint64
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
@@ -211,6 +212,9 @@ type Arm64Lifter struct {
 func (l *Arm64Lifter) ConfigureSafeDispatch(enabled bool) error {
 	if l.currentFn != nil {
 		return fmt.Errorf("safe dispatch configuration is frozen after translation starts")
+	}
+	if !enabled && l.softFlags {
+		return fmt.Errorf("soft flags require safe dispatch")
 	}
 	l.safeDispatch = enabled
 	return nil
@@ -247,7 +251,7 @@ func (l *Arm64Lifter) instText(inst x86asm.Inst) string {
 	return s
 }
 
-// x86 flags live in NZCV: N = SF, Z = ZF, V = OF (PF after an FP compare, the only place PF
+// Legacy OFF: x86 flags live in NZCV: N = SF, Z = ZF, V = OF (PF after an FP compare, the only place PF
 // is modeled), and C = CF in one of the senses below. The sense is tracked statically while a
 // block is lifted; at every block boundary it is carrySub.
 type carryPol uint8
@@ -464,6 +468,7 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 		knownFuncs:   l.knownFuncs,
 		noTSO:        l.noTSO,
 		safeDispatch: l.safeDispatch,
+		softFlags:    l.softFlags,
 	}
 }
 
@@ -849,6 +854,11 @@ func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint6
 		inst.CarryDead = false
 		inst.OverflowDead = false
 	}
+	if l.softFlags {
+		if err := checkSoftFlags(inst.Inst); err != nil {
+			return nil, err
+		}
+	}
 	lines, err := l.liftInstructionInternal(inst, nextPC, fn, dst)
 	if err == nil && inst.Inst.Op == x86asm.CALL {
 		// Flags are dead after a call (System V ABI); any sense is consistent.
@@ -1120,6 +1130,11 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 	}
 
+	if l.softFlags {
+		if cc, ok := x86CondIndex(inst.Inst.Op); ok && (cc == 10 || cc == 11) {
+			return l.liftParity(inst, nextPC, fn, lines, cc == 10)
+		}
+	}
 	if HasLockPrefix(inst.Inst) {
 		if out, ok := l.liftLocked(inst, nextPC, lines); ok {
 			return out, nil

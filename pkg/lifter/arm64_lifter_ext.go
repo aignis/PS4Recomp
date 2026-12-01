@@ -612,7 +612,7 @@ func (l *Arm64Lifter) liftAes(inst disasm.Instruction, nextPC uint64, lines []st
 }
 
 // liftPushfq handles PUSHFQ: SF, ZF, CF (in the tracked carry sense) and OF from NZCV, DF from
-// GuestContext.df, IF and bit 1 set; AF and PF are not modeled.
+// GuestContext.df, IF and bit 1 set. Soft-flags ON adds context-v2 AF/PF.
 func (l *Arm64Lifter) liftPushfq(inst disasm.Instruction, lines []string) ([]string, error) {
 	lines = append(lines, l.emitLoadCtxPtr("x4")...)
 	lines = append(lines,
@@ -630,6 +630,11 @@ func (l *Arm64Lifter) liftPushfq(inst disasm.Instruction, lines []string) ([]str
 		"    sub x26, x26, #8",
 		"    str x0, [x28, x26]",
 	)
+	if l.softFlags {
+		lines = lines[:len(lines)-2]
+		lines = append(lines, l.softRead("x4", "w0")...)
+		lines = append(lines, "    sub x26, x26, #8", "    str x0, [x28, x26]")
+	}
 	return lines, nil
 }
 
@@ -646,6 +651,9 @@ func (l *Arm64Lifter) liftPopfq(inst disasm.Instruction, lines []string) ([]stri
 		"    ubfx w1, w0, #11, #1",
 		"    rmif x1, #0, #1", // V = bit 11
 	)
+	if l.softFlags {
+		lines = append(lines, l.softWrite("x4", "w0")...)
+	}
 	l.cpol = carryAdd
 	return lines, nil
 }

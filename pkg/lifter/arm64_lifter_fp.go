@@ -51,6 +51,11 @@ func (l *Arm64Lifter) liftFpAlu(inst disasm.Instruction, nextPC uint64, armOp st
 // V; V is then set from the unordered result captured before.
 func (l *Arm64Lifter) fpCompareFlags() []string {
 	l.cpol = carrySub
+	if l.softFlags {
+		out := []string{"    cset w2, vs", "    cset w3, eq", "    cset w4, mi", "    orr w3, w3, w2", "    orr w4, w4, w2", "    eor w4, w4, #1", "    lsl x3, x3, #30", "    orr x3, x3, x4, lsl #29", "    msr nzcv, x3"}
+		out = append(out, l.emitLoadCtxPtr("x4")...)
+		return append(out, "    strb w2, [x4, #0x9c]", "    strb wzr, [x4, #0x9d]")
+	}
 	return []string{"    cset w2, vs", "    axflag", "    rmif x2, #0, #1"}
 }
 

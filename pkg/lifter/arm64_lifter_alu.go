@@ -418,6 +418,10 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 		}
 	}
 
+	if l.softFlags {
+		lines = append(lines, l.softArith(a, b, armOp, isAddSub, false)...)
+	}
+
 	if size >= 4 {
 		switch {
 		case !flags:
@@ -552,6 +556,9 @@ func (l *Arm64Lifter) liftIncDec(inst disasm.Instruction, nextPC uint64, lines [
 		arith = "sub"
 	}
 	flags := !inst.SkipFlags
+	if l.softFlags {
+		lines = append(lines, l.softArith(val, "#1", arith, true, false)...)
+	}
 	switch {
 	case !flags:
 		lines = append(lines, fmt.Sprintf("    %s %s, %s, #1", arith, val, val))
@@ -593,6 +600,9 @@ func (l *Arm64Lifter) liftNegNot(inst disasm.Instruction, nextPC uint64, lines [
 		lines = append(lines, fmt.Sprintf("    mvn %s, %s", val, val))
 		lines = append(lines, store(val)...)
 		return lines, nil
+	}
+	if l.softFlags {
+		lines = append(lines, l.softArith("wzr", val, "sub", true, false)...)
 	}
 	if inst.SkipFlags {
 		lines = append(lines, fmt.Sprintf("    neg %s, %s", val, val))
@@ -1434,6 +1444,20 @@ func (l *Arm64Lifter) liftAdcSbb(inst disasm.Instruction, nextPC uint64, isSbb b
 			return lines, nil
 		}
 	}
+	if l.softFlags {
+		a, b := res, "w0"
+		if size < 4 {
+			a = "w17"
+		} else if bReg != "" {
+			b = "w" + bReg
+		}
+		op := "add"
+		if isSbb {
+			op = "sub"
+		}
+		lines = append(lines, l.softArith(a, b, op, true, true)...)
+	}
+
 	if size >= 4 {
 		if bReg == "" {
 			bReg = "0"
@@ -2047,7 +2071,7 @@ func (l *Arm64Lifter) liftAndn(inst disasm.Instruction, nextPC uint64, lines []s
 }
 
 // liftFlagsOp handles CLC, STC, CMC, LAHF, SAHF in terms of the tracked carry sense.
-// LAHF stores AF = PF = 0 (not modeled); SAHF keeps OF (V), as x86 does.
+// Legacy OFF omits PF/AF; soft-flags ON reads/writes context-v2. SAHF preserves OF.
 func (l *Arm64Lifter) liftFlagsOp(inst disasm.Instruction, lines []string) ([]string, error) {
 	switch inst.Inst.Op {
 	case x86asm.CLC:
@@ -2075,11 +2099,18 @@ func (l *Arm64Lifter) liftFlagsOp(inst disasm.Instruction, lines []string) ([]st
 			"    orr w0, w0, w1, lsl #6",
 			"    orr w0, w0, #2",
 			"    bfi x19, x0, #8, #8")
+		if l.softFlags {
+			lines = append(lines, l.softRead("x4", "w0")...)
+			lines = append(lines, "    bfi x19, x0, #8, #8")
+		}
 	case x86asm.SAHF:
 		lines = append(lines,
 			"    ubfx w0, w19, #8, #8", // AH
 			"    rmif x0, #4, #12",     // N = SF (bit 7), Z = ZF (bit 6)
 			"    rmif x0, #63, #2")     // C = CF (bit 0)
+		if l.softFlags {
+			lines = append(lines, l.softWrite("x4", "w0")...)
+		}
 		l.cpol = carryAdd
 	}
 	return lines, nil
