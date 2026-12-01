@@ -21,7 +21,7 @@ func TestSoftFlagsAdmission(t *testing.T) {
 	if l.ConfigureSafeDispatch(false) == nil {
 		t.Fatal("ABI disable")
 	}
-	for _, op := range []x86asm.Op{x86asm.SHL, x86asm.CMPSB, x86asm.XADD, x86asm.CMPXCHG, x86asm.FCMOVU} {
+	for _, op := range []x86asm.Op{x86asm.SHLD, x86asm.VADDPS, x86asm.CMPSB, x86asm.XADD, x86asm.CMPXCHG, x86asm.FCMOVU} {
 		if checkSoftFlags(x86asm.Inst{Op: op}) == nil {
 			t.Fatal(op)
 		}

@@ -52,6 +52,22 @@ func (l *Arm64Lifter) softArith(a, b, op string, af, carry bool) []string {
 	}
 	return out
 }
+
+// softParity updates only the architecturally defined parity result. Count-zero
+// branches must bypass it; rotations must never call it. Scratch: x5 and x7.
+func (l *Arm64Lifter) softParity(result string) []string {
+	w := result
+	if strings.HasPrefix(w, "x") {
+		w = "w" + w[1:]
+	}
+	out := []string{"    mov w5, " + w, "    eor w5, w5, w5, lsr #4", "    eor w5, w5, w5, lsr #2", "    eor w5, w5, w5, lsr #1", "    and w5, w5, #1", "    eor w5, w5, #1"}
+	out = append(out, l.emitLoadCtxPtr("x7")...)
+	return append(out, "    strb w5, [x7, #0x9c]")
+}
+func (l *Arm64Lifter) clearSoftArithmetic() []string {
+	out := l.emitLoadCtxPtr("x7")
+	return append(out, "    strb wzr, [x7, #0x9c]", "    strb wzr, [x7, #0x9d]")
+}
 func (l *Arm64Lifter) softRead(ctx, r string) []string {
 	out := l.emitLoadCtxPtr(ctx)
 	return append(out, "    ldrb w5, ["+ctx+", #0x9c]", "    orr "+r+", "+r+", w5, lsl #2", "    ldrb w5, ["+ctx+", #0x9d]", "    orr "+r+", "+r+", w5, lsl #4")
@@ -109,7 +125,10 @@ func checkSoftFlags(i x86asm.Inst) error {
 		return nil
 	}
 	switch i.Op {
-	case x86asm.ADD, x86asm.SUB, x86asm.CMP, x86asm.ADC, x86asm.SBB, x86asm.INC, x86asm.DEC, x86asm.NEG,
+	case x86asm.MOVDQA, x86asm.MOVDQU, x86asm.VMOVDQA, x86asm.VMOVDQU,
+		x86asm.SHL, x86asm.SHR, x86asm.SAR, x86asm.ROL, x86asm.ROR, x86asm.RCL, x86asm.RCR,
+		x86asm.PTEST, x86asm.VPTEST, x86asm.POPCNT, x86asm.TZCNT, x86asm.LZCNT,
+		x86asm.ADD, x86asm.SUB, x86asm.CMP, x86asm.ADC, x86asm.SBB, x86asm.INC, x86asm.DEC, x86asm.NEG,
 		x86asm.AND, x86asm.OR, x86asm.XOR, x86asm.TEST, x86asm.LAHF, x86asm.SAHF, x86asm.PUSHFQ, x86asm.POPFQ,
 		x86asm.CLC, x86asm.STC, x86asm.CMC, x86asm.CLD, x86asm.STD,
 		x86asm.UCOMISS, x86asm.COMISS, x86asm.UCOMISD, x86asm.COMISD, x86asm.VUCOMISS, x86asm.VCOMISS, x86asm.VUCOMISD, x86asm.VCOMISD,

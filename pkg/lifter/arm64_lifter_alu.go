@@ -852,6 +852,9 @@ func (l *Arm64Lifter) liftShift(inst disasm.Instruction, nextPC uint64, lines []
 			lines = append(lines, "    rmif x2, #0, #3") // C = bit 1, V = bit 0
 			l.cpol = outPol
 		}
+		if l.softFlags && !rotate {
+			lines = append(lines, l.softParity("w0")...)
+		}
 		if skip != "" {
 			lines = append(lines, skip+":")
 		}
@@ -1797,6 +1800,9 @@ func (l *Arm64Lifter) liftPopcnt(inst disasm.Instruction, nextPC uint64, lines [
 	if !inst.SkipFlags {
 		lines = append(lines, fmt.Sprintf("    tst %s0, %s0", r, r))
 		l.cpol = carryClear
+	}
+	if l.softFlags {
+		lines = append(lines, l.clearSoftArithmetic()...)
 	}
 	wc, _ := writeRegFrom(dstReg, "x0", "w0")
 	lines = append(lines, wc...)
