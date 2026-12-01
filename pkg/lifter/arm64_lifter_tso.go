@@ -13,11 +13,12 @@ import (
 //
 // x86 keeps loads ordered with loads, stores with stores and loads before later stores; ARM
 // orders none of them. As in the C backend (MEM_LD*/MEM_ST* in recomp_context.h), guest memory
-// accesses whose address is not RSP- or RBP-relative use load-acquire (LDAPR, RCpc) and
+// scalar accesses use load-acquire (LDAPR, RCpc) and
 // store-release (STLR): lock-free guest code that publishes data with plain stores and reads it
-// with plain loads keeps its ordering. RSP/RBP-relative accesses are thread-private stack and
-// frame accesses and stay plain, as do vector, FP and x87 accesses (the C backend did not order
-// them either, and TLOU was correct without it).
+// with plain loads keeps its ordering. RSP/RBP addressing alone does not establish privacy:
+// the address may escape, or RBP may hold a non-stack pointer. These explicit operands are
+// ordered too. No guest-memory privacy exemption is enabled without an ownership proof.
+// Vector, FP and x87 accesses keep their existing separate lowering.
 //
 // The ordering is applied to the lowering of one instruction after it is generated: every scalar
 // GPR load or store of the form [x28, xN] (guest memory base + guest address; xN != x26, the
@@ -28,7 +29,8 @@ import (
 //	ldrsh x0, [x28, x16]   ->  add x7, x28, x16; ldaprh w0, [x7]; sxth x0, w0
 //	str  w17, [x28, x16]   ->  add x7, x28, x16; stlr w17, [x7]
 //
-// 2-, 4- and 8-byte accesses first check for a 16-byte boundary crossing (orderedAccess).
+// 2-, 4- and 8-byte accesses require static or runtime natural-alignment evidence.
+// Other alignments retain the fenced plain-access fallback (orderedAccess).
 //
 // Why LDAPR (RCpc) and not LDAR (RCsc): the two differ in one case only. An LDAR may not be
 // satisfied before an earlier STLR to another address has become visible; an LDAPR may. x86-TSO
@@ -40,7 +42,7 @@ import (
 // would only add ordering x86 never promised. The spec left "LDAPR or LDAR" to measurement; it
 // was settled by this argument, and Task 9's TSO on/off A/B measured the cost of the ordering.
 
-// SetTSO turns x86 memory ordering for non-stack guest memory on (the default) or off.
+// SetTSO turns scalar guest memory ordering on (the default) or off.
 func (l *Arm64Lifter) SetTSO(on bool) {
 	l.noTSO = !on
 }
@@ -214,7 +216,7 @@ func markScratchUse(code string, used *[8]bool) {
 }
 
 // tsoApplies reports whether the instruction's guest memory accesses are ordered: it has an
-// explicit memory operand that is not RSP- or RBP-relative, no vector or MMX register operand,
+// explicit memory operand, no vector or MMX register operand,
 // and it is neither an x87 nor a string instruction
 // (its implicit RSI/RDI accesses are block copies, which x86 fast-string operations do not order
 // either). The SSE forms of MOVSD/CMPSD share the opcode names; their accesses are vector
@@ -231,11 +233,7 @@ func tsoApplies(inst x86asm.Inst) bool {
 		if r, ok := a.(x86asm.Reg); ok && (r >= x86asm.X0 && r <= x86asm.Y15 || r >= x86asm.M0 && r <= x86asm.M7) {
 			return false // vector, SIMD and MMX instructions (also their scalar element accesses)
 		}
-		if m, ok := a.(x86asm.Mem); ok {
-			switch m.Base {
-			case x86asm.RSP, x86asm.ESP, x86asm.RBP, x86asm.EBP:
-				return false
-			}
+		if _, ok := a.(x86asm.Mem); ok {
 			ordered = true
 		}
 	}
@@ -297,20 +295,64 @@ func (l *Arm64Lifter) applyTSO(inst disasm.Instruction, lines []string, start in
 			out = append(out, ln)
 			continue
 		}
-		out = append(out, l.orderedAccess(a.indent, a.op, a.data, a.addr, scratch, ln)...)
+		// Only x16/x17 are explicit operand addresses produced by computeEffAddr.
+		// Do not apply a constant-address proof to an unrelated implicit stack access.
+		aligned := (a.addr == "x16" || a.addr == "x17") && staticNaturalAlignment(inst, scalarAccessSize(a.op, a.data))
+		out = append(out, l.orderedAccessAligned(a.indent, a.op, a.data, a.addr, scratch, ln, aligned)...)
 	}
 	return out
 }
 
 // orderedAccess returns the acquire/release form of the plain access line (op data, [x28, addr]).
 //
-// LDAPR/STLR fault on an access that crosses a 16-byte boundary, also with FEAT_LSE2. Such an
-// access (the guest address with its last byte differs in bit 4; the memory base is page
-// aligned) takes the plain access with a fence instead, as recomp_ld*/recomp_st* did in the C
-// backend: DMB ISHLD after a load (acquire), DMB ISH before a store (release). The check needs
-// no flags. Byte accesses cannot cross. Without a free scratch register every access takes the
-// fenced form.
+// A false alignment proof selects a flag-neutral runtime natural-alignment test.
+// Unproven/misaligned accesses retain DMB ISHLD after a load or DMB ISH before a store.
 func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []string {
+	return l.orderedAccessAligned(ind, op, data, addr, a, plain, false)
+}
+
+func scalarAccessSize(op, data string) int {
+	switch op {
+	case "ldrb", "ldrsb", "strb":
+		return 1
+	case "ldrh", "ldrsh", "strh":
+		return 2
+	case "ldrsw":
+		return 4
+	}
+	if data[0] == 'x' {
+		return 8
+	}
+	return 4
+}
+
+// The guest mapping base x28 is page-aligned. Only a constant effective address with
+// no segment/index can therefore prove host natural alignment without a runtime test.
+func staticNaturalAlignment(inst disasm.Instruction, size int) bool {
+	if size == 1 {
+		return true
+	}
+	if inst.Inst.AddrSize != 64 {
+		return false
+	}
+	for _, arg := range inst.Inst.Args {
+		m, ok := arg.(x86asm.Mem)
+		if !ok {
+			continue
+		}
+		if m.Segment != 0 || m.Index != 0 || (m.Base != 0 && m.Base != x86asm.RIP) {
+			return false
+		}
+		address := uint64(int64(int32(m.Disp)))
+		if m.Base == x86asm.RIP {
+			address += inst.Address + uint64(inst.Inst.Len)
+		}
+		return address&uint64(size-1) == 0
+	}
+	return false
+}
+
+func (l *Arm64Lifter) orderedAccessAligned(ind, op, data, addr, a, plain string, aligned bool) []string {
 	isLoad := strings.HasPrefix(op, "ldr")
 	fence := func() []string {
 		if isLoad {
@@ -319,7 +361,14 @@ func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []stri
 		return []string{ind + "dmb ish", plain}
 	}
 	if a == "" {
-		return fence()
+		// A load kills its destination. On a proven naturally aligned address (or a
+		// byte access), use it as the host address rather than spilling a live scratch.
+		// Stores, zero-register destinations and unknown alignment retain the fallback.
+		if isLoad && (aligned || scalarAccessSize(op, data) == 1) && data[1:] != "zr" {
+			a = "x" + data[1:]
+		} else {
+			return fence()
+		}
 	}
 	var ordered []string
 	w := "w" + data[1:]
@@ -338,23 +387,9 @@ func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []stri
 	default: // strb, strh
 		ordered = []string{ind + "stlr" + op[3:] + " " + data + ", [" + a + "]"}
 	}
-	size := 0
-	switch op {
-	case "ldrb", "ldrsb", "strb":
-		size = 1
-	case "ldrh", "ldrsh", "strh":
-		size = 2
-	case "ldrsw":
-		size = 4
-	}
-	if size == 0 {
-		size = 4
-		if data[0] == 'x' {
-			size = 8
-		}
-	}
+	size := scalarAccessSize(op, data)
 	host := ind + "add " + a + ", x28, " + addr
-	if size == 1 {
+	if size == 1 || aligned {
 		return append([]string{host}, ordered...)
 	}
 	l.labelCounter++
@@ -362,9 +397,8 @@ func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []stri
 	done := "L_tso_done_" + uitoa(l.labelCounter)
 	out := make([]string, 0, len(ordered)+7)
 	out = append(out,
-		ind+"add "+a+", "+addr+", #"+strconv.Itoa(size-1),
-		ind+"eor "+a+", "+a+", "+addr,
-		ind+"tbz "+a+", #4, "+fast, // no 16-byte boundary crossed
+		ind+"and "+a+", "+addr+", #"+strconv.Itoa(size-1),
+		ind+"cbz "+a+", "+fast,
 	)
 	out = append(out, fence()...)
 	out = append(out, ind+"b "+done, fast+":", host)
