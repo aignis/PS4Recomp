@@ -1,0 +1,41 @@
+{
+  "task": "T1950",
+  "evidence": "Historical producer receipts, not current HEAD coincidence",
+  "receipt127_sha256": "96a90658238878eda2e9de487e4f251a908eea47c01cd008b0413c2c04a09807",
+  "receipt133_references_same_cpu_receipt": true,
+  "composition133": "397a90ed6231fc7f7e61787ab247d828ce6d0403",
+  "deltas": [
+    {
+      "object": "code_008.o",
+      "producer_commit": "dbf62b5c2a9492767030f44247607f5a8c5bcb3a",
+      "declared_recompiler_commit": "ff6cb04e9a7d8c4dd2913bbac408cee7166d922d",
+      "replacement_sha256": "6aea01cab1b75f1c43e7f4d02921c64e4c61c7c603b87498303271fc40e575bc",
+      "unchanged_functions": 16
+    },
+    {
+      "object": "code_111.o",
+      "producer_commit": "5faab927c46e01b20eb43d0d16452fcb90b3f0e7",
+      "declared_recompiler_commit": "e32103bffb6efefa06f4979c29e33fb4a71e095a",
+      "replacement_sha256": "9f8de0b859a5d78015cdd623e89717ae9c331e6796de45d909bfaa86b43a5a08",
+      "unchanged_functions": 164
+    }
+  ],
+  "options": {
+    "task_command": "cmd/t1511/main.go",
+    "SkipFlags": false,
+    "CarryDead": false,
+    "OverflowDead": false,
+    "EmitChunkedAsm_chunk": 0,
+    "transforms": "Existing T1205 FlagM2 expansion and T1214 profiler transformations retained per historical recipe"
+  },
+  "limits": [
+    "Producer receipts establish declared versions for changed functions, not a hermetic rebuild proof",
+    "464 other corpus objects and unchanged functions inside modified objects are inherited; original generator/version/options not fully accredited",
+    "No game bytes, raw tables or translated outputs included; no compilation performed"
+  ],
+  "submodules": [
+    "160000 commit 946e05a9212976626a9f5e52f29c0a7202871f29\t3rdparty/libatrac9",
+    "160000 commit ea99364f61c14656440e8d77e9c233ccf3124633\t3rdparty/minimp3",
+    "160000 commit aa217aeb6c9f0ace7a0ab233b28807edf45eb165\t3rdparty/spirv-cross"
+  ]
+}
