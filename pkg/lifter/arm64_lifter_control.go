@@ -9,7 +9,14 @@ import (
 // liftSetcc handles SETcc.
 func (l *Arm64Lifter) liftSetcc(inst disasm.Instruction, nextPC uint64, cond string, lines []string) ([]string, error) {
 	dst := inst.Inst.Args[0]
-	lines = append(lines, fmt.Sprintf("    cset w16, %s", cond))
+	if cond == "pf" || cond == "npf" {
+		lines = append(lines, "    mov w16, w0")
+		if cond == "npf" {
+			lines = append(lines, "    eor w16, w16, #1")
+		}
+	} else {
+		lines = append(lines, fmt.Sprintf("    cset w16, %s", cond))
+	}
 
 	if reg, ok := dst.(x86asm.Reg); ok {
 		storeCode, okStore := writeRegFrom(reg, "x16", "w16")
@@ -30,12 +37,24 @@ func (l *Arm64Lifter) liftSetcc(inst disasm.Instruction, nextPC uint64, cond str
 
 // liftCmovcc handles CMOVcc.
 func (l *Arm64Lifter) liftCmovcc(inst disasm.Instruction, nextPC uint64, cond string, lines []string) ([]string, error) {
+	parity := cond == "pf" || cond == "npf"
+	if parity {
+		lines = append(lines, "    mrs x7, nzcv", "    tst w0, w0")
+		if cond == "pf" {
+			cond = "ne"
+		} else {
+			cond = "eq"
+		}
+	}
 	dstReg, okDst := inst.Inst.Args[0].(x86asm.Reg)
 	src := inst.Inst.Args[1]
 
 	descDst, okDescDst := arm64RegMap[dstReg]
 	if !okDst || !okDescDst {
 		lines = append(lines, "    brk #0 // unsupported cmov dst")
+		if parity {
+			lines = append(lines, "    msr nzcv, x7")
+		}
 		return lines, nil
 	}
 
@@ -52,10 +71,16 @@ func (l *Arm64Lifter) liftCmovcc(inst disasm.Instruction, nextPC uint64, cond st
 		}
 		if s16 == "" {
 			lines = append(lines, "    brk #0 // unsupported cmov")
+			if parity {
+				lines = append(lines, "    msr nzcv, x7")
+			}
 			return lines, nil
 		}
 		lines = append(lines, fmt.Sprintf("    csel w16, %s, %s, %s", s16, descDst.W, cond),
 			fmt.Sprintf("    bfi %s, x16, #0, #16", descDst.X))
+		if parity {
+			lines = append(lines, "    msr nzcv, x7")
+		}
 		return lines, nil
 	}
 
@@ -65,6 +90,9 @@ func (l *Arm64Lifter) liftCmovcc(inst disasm.Instruction, nextPC uint64, cond st
 				lines = append(lines, fmt.Sprintf("    csel %s, %s, %s, %s", descDst.W, descSrc.W, descDst.W, cond))
 			} else {
 				lines = append(lines, fmt.Sprintf("    csel %s, %s, %s, %s", descDst.X, descSrc.X, descDst.X, cond))
+			}
+			if parity {
+				lines = append(lines, "    msr nzcv, x7")
 			}
 			return lines, nil
 		}
@@ -77,9 +105,15 @@ func (l *Arm64Lifter) liftCmovcc(inst disasm.Instruction, nextPC uint64, cond st
 		} else {
 			lines = append(lines, fmt.Sprintf("    csel %s, x16, %s, %s", descDst.X, descDst.X, cond))
 		}
+		if parity {
+			lines = append(lines, "    msr nzcv, x7")
+		}
 		return lines, nil
 	}
 
 	lines = append(lines, "    brk #0 // unsupported cmov")
+	if parity {
+		lines = append(lines, "    msr nzcv, x7")
+	}
 	return lines, nil
 }

@@ -1,0 +1,192 @@
+// Re-emit a saved chunk from the original guest bytes and saved block boundaries.
+// This intentionally preserves the replay corpus as a reference, including its CFG.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"golang.org/x/arch/x86/x86asm"
+	"ps4-recomp/pkg/disasm"
+	"ps4-recomp/pkg/elfloader"
+	"ps4-recomp/pkg/emitter"
+	"ps4-recomp/pkg/lifter"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err); return v }
+
+func main() {
+	args := os.Args[1:]
+	recordUnsupported := false
+	if len(args) > 0 && args[0] == "--record-unsupported" {
+		recordUnsupported = true
+		args = args[1:]
+	}
+	if len(args) != 3 {
+		panic("usage: me1-cpu-check [--record-unsupported] guest_image.bin source.s-or-dir output-dir")
+	}
+	image, err := os.ReadFile(args[0])
+	must(err)
+	st, err := os.Stat(args[1])
+	must(err)
+	sources := []string{args[1]}
+	if st.IsDir() {
+		sources, err = filepath.Glob(filepath.Join(args[1], "code_*.s"))
+		must(err)
+		if len(sources) == 0 {
+			panic("empty corpus")
+		}
+	}
+	for _, source := range sources {
+		out := args[2]
+		if st.IsDir() {
+			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
+		}
+		reemit(image, source, out, recordUnsupported)
+	}
+}
+func reemit(image []byte, source, out string, recordUnsupported bool) {
+	file, err := os.Open(source)
+	must(err)
+	defer file.Close()
+	functions := map[uint64]*disasm.Function{}
+	known := map[uint64]bool{}
+	var funcs []disasm.ReachableFunc
+	var fn *disasm.Function
+	var block *disasm.BasicBlock
+	fnRE := regexp.MustCompile(`^_fn_0x([0-9a-f]+):$`)
+	blockRE := regexp.MustCompile(`^L_fn_0x[0-9a-f]+_loc_0x([0-9a-f]+):$`)
+	instRE := regexp.MustCompile(`^    // 0x([0-9a-f]+): `)
+	refRE := regexp.MustCompile(`_fn_0x([0-9a-f]+)`)
+	scanner := bufio.NewScanner(file)
+	count := 0
+	savedBodies := map[uint64][]string{}
+	for scanner.Scan() {
+		line := scanner.Text()
+		for _, ref := range refRE.FindAllStringSubmatch(line, -1) {
+			known[address(ref[1])] = true
+		}
+		if fn != nil && !strings.HasPrefix(line, ".globl ") && !fnRE.MatchString(line) {
+			savedBodies[fn.EntryAddr] = append(savedBodies[fn.EntryAddr], line)
+		}
+		if m := fnRE.FindStringSubmatch(line); m != nil {
+			pc := address(m[1])
+			fn = &disasm.Function{EntryAddr: pc, Name: fmt.Sprintf("fn_%x", pc), Blocks: map[uint64]*disasm.BasicBlock{}}
+			functions[pc] = fn
+			funcs = append(funcs, disasm.ReachableFunc{Addr: pc})
+			block = nil
+		} else if m := blockRE.FindStringSubmatch(line); m != nil {
+			pc := address(m[1])
+			block = &disasm.BasicBlock{StartAddr: pc}
+			fn.Blocks[pc] = block
+			fn.BlockOrder = append(fn.BlockOrder, pc)
+		} else if m := instRE.FindStringSubmatch(line); m != nil {
+			pc := address(m[1])
+			if pc >= uint64(len(image)) {
+				panic("instruction outside guest image")
+			}
+			inst, err := disasm.Decode(image[pc:])
+			must(err)
+			if block == nil {
+				panic("instruction outside saved basic block")
+			}
+			block.Insts = append(block.Insts, disasm.Instruction{Address: pc, Inst: inst})
+			block.EndAddr = pc + uint64(inst.Len)
+			if block.EndAddr > fn.EndAddr {
+				fn.EndAddr = block.EndAddr
+			}
+			for _, a := range inst.Args {
+				if r, ok := a.(x86asm.Reg); ok && r >= x86asm.Y0 && r <= x86asm.Y15 {
+					fn.UsesYmm = true
+				}
+			}
+			count++
+		}
+	}
+	must(scanner.Err())
+	// Successor boundaries and instructions originate in the existing emitted CFG.
+	// Only proven-dead PF emission is removed; other flag annotations stay conservative.
+	for _, fn := range functions {
+		disasm.AnalyzeParityLiveness(fn, func(pc uint64) bool { return known[pc] })
+	}
+	l := lifter.NewArm64Lifter(known)
+	d := &disasm.Disassembler{Functions: functions}
+	e := emitter.NewAsmEmitter(&elfloader.LoadedELF{}, d, l)
+	e.Funcs = funcs
+	e.ChunkSize = len(funcs)
+	e.Workers = 1
+	must(os.MkdirAll(out, 0755))
+	_, err = e.EmitChunkedAsm(out, 1<<30)
+	must(err)
+	p := filepath.Join(out, "code_000.s")
+	b, err := os.ReadFile(p)
+	must(err)
+	// Reuse flag-neutral historical shim bodies: no x86 instruction stream exists here.
+	stubCount := 0
+	for _, f := range funcs {
+		if len(functions[f.Addr].BlockOrder) != 0 {
+			continue
+		}
+		lines := savedBodies[f.Addr]
+		ops := []string{}
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "//") {
+				continue
+			}
+			ops = append(ops, line)
+		}
+		valid := len(ops) >= 4 && strings.HasPrefix(ops[0], "adrp x0, _shim_") && strings.HasPrefix(ops[1], "add  x0, x0, _shim_") && ops[len(ops)-1] == "b    _recomp_call_shim"
+		for _, op := range ops[2 : len(ops)-1] {
+			valid = valid && (strings.HasPrefix(op, "movz x1, #0x") || strings.HasPrefix(op, "movk x1, #0x"))
+		}
+		if !valid {
+			panic(fmt.Sprintf("unclassified instructionless function 0x%x: %v", f.Addr, ops))
+		}
+		label := fmt.Sprintf("_fn_0x%x:", f.Addr)
+		text := string(b)
+		start := strings.Index(text, label)
+		if start < 0 {
+			panic("lost function")
+		}
+		end := strings.Index(text[start:], "\n.globl ")
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += start
+		}
+		text = text[:start] + label + "\n" + strings.Join(lines, "\n") + "\n" + text[end:]
+		b = []byte(text)
+		stubCount++
+	}
+	must(os.WriteFile(p, b, 0644))
+	unsupported := strings.Count(string(b), "_recomp_unsupported_instruction")
+
+	if unsupported > 0 && !recordUnsupported {
+		panic("unsupported helper remains in re-lifted chunk")
+	}
+	target := filepath.Join(out, filepath.Base(source))
+	if p != target {
+		must(os.Rename(p, target))
+	}
+	report := map[string]interface{}{"source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
+	encoded, err := json.MarshalIndent(report, "", "  ")
+	must(err)
+	must(os.WriteFile(filepath.Join(out, "relift.json"), encoded, 0644))
+	status := "RELIFT_PASS"
+	if unsupported > 0 {
+		status = "RELIFT_WITH_UNSUPPORTED"
+	}
+	fmt.Printf("%s functions=%d instructions=%d unsupported_references=%d output=%s\n", status, len(funcs), count, unsupported, target)
+}

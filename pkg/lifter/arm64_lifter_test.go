@@ -89,7 +89,7 @@ func TestArm64LifterBasic(t *testing.T) {
 			name:     "cmp rax, rbx",
 			bytes:    []byte{0x48, 0x39, 0xd8}, // cmp rax, rbx
 			pc:       0x1000,
-			expected: []string{"cmp x19, x20"},
+			expected: []string{"subs x3, x19, x20"},
 		},
 		{
 			name:     "sete al",
@@ -623,13 +623,13 @@ func TestArm64LifterBasic(t *testing.T) {
 			name:     "fldz",
 			bytes:    []byte{0xd9, 0xee}, // fldz
 			pc:       0x1000,
-			expected: []string{"fmov d28, xzr", "add  x16, x27, #0x70", "str  w17, [x16, #0x2e0]"},
+			expected: []string{"fmov d28, xzr", "bl _recomp_guest_context_v1", "str  w17, [x16, #0x2e0]"},
 		},
 		{
 			name:     "fld1",
 			bytes:    []byte{0xd9, 0xe8}, // fld1
 			pc:       0x1000,
-			expected: []string{"fmov d28, #1.0", "add  x16, x27, #0x70"},
+			expected: []string{"fmov d28, #1.0", "bl _recomp_guest_context_v1"},
 		},
 		{
 			name:     "fstp st(0)",
@@ -683,7 +683,7 @@ func TestArm64LifterBasic(t *testing.T) {
 			name:     "cmpsd string",
 			bytes:    []byte{0xa7},
 			pc:       0x1000,
-			expected: []string{"ldr w16, [x28, x23]", "ldr w17, [x28, x24]", "cmp w16, w17"},
+			expected: []string{"ldr w16, [x28, x23]", "ldr w17, [x28, x24]", "subs w3, w16, w17"},
 		},
 		{
 			name:     "rep movsb",

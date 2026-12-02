@@ -32,12 +32,7 @@ func (l *Arm64Lifter) liftFpu(inst disasm.Instruction, nextPC uint64, lines []st
 	defMemSz := defMemSz(inst)
 
 	// Helper to load context pointer into a GPR (e.g. x16)
-	loadCtxPtr := func(reg string) []string {
-		return []string{
-			fmt.Sprintf("    add  %s, x27, #0x70", reg),
-			fmt.Sprintf("    ldr  %s, [x28, %s]", reg, reg),
-		}
-	}
+	loadCtxPtr := l.hostContext
 
 	// Helper to emit fpu_push(double in d28)
 	// top = (top - 1) & 7
@@ -439,9 +434,23 @@ func (l *Arm64Lifter) liftFpu(inst disasm.Instruction, nextPC uint64, lines []st
 		}[op]
 		pre, cond := l.condFor(cc)
 		lines = append(lines, pre...)
+		parity := cond == "pf" || cond == "npf"
+		if parity {
+			lines = append(lines, "    mov w7, w0")
+		}
 		lines = append(lines, loadFpuSt("d28", 0)...)
 		lines = append(lines, loadFpuSt("d29", idx)...)
-		lines = append(lines, fmt.Sprintf("    fcsel d28, d29, d28, %s", cond))
+		if parity {
+			lines = append(lines, "    mrs x5, nzcv", "    tst w7, w7")
+			if cond == "pf" {
+				cond = "ne"
+			} else {
+				cond = "eq"
+			}
+			lines = append(lines, fmt.Sprintf("    fcsel d28, d29, d28, %s", cond), "    msr nzcv, x5")
+		} else {
+			lines = append(lines, fmt.Sprintf("    fcsel d28, d29, d28, %s", cond))
+		}
 		lines = append(lines, storeFpuSt("d28", 0)...)
 		return lines, nil
 

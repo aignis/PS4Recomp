@@ -110,46 +110,41 @@ func lockSource(arg x86asm.Arg, size int) ([]string, string, bool) {
 
 // addFlags sets the flags of old + b (carryAdd).
 func (l *Arm64Lifter) addFlags(size int, old, b string) []string {
+	code := []string{fmt.Sprintf("    eor w5, w%s, w%s", old[1:], b[1:])}
+	if size >= 4 {
+		code = append(code, fmt.Sprintf("    adds %s, %s, %s", sizedReg(size, 3), old, b))
+	} else {
+		sh := 32 - 8*size
+		code = append(code, fmt.Sprintf("    lsl w3, %s, #%d", old, sh), fmt.Sprintf("    adds w3, w3, %s, lsl #%d", b, sh), fmt.Sprintf("    lsr w3, w3, #%d", sh))
+	}
 	l.cpol = carryAdd
-	if size >= 4 {
-		return []string{fmt.Sprintf("    cmn %s, %s", old, b)}
-	}
-	sh := 32 - 8*size
-	return []string{fmt.Sprintf("    lsl w3, %s, #%d", old, sh), fmt.Sprintf("    cmn w3, %s, lsl #%d", b, sh)}
+	return append(code, l.parityAux("w3", true)...)
 }
 
-// subFlags sets the flags of old - b (carrySub).
 func (l *Arm64Lifter) subFlags(size int, old, b string) []string {
+	code := []string{fmt.Sprintf("    eor w5, w%s, w%s", old[1:], b[1:])}
+	if size >= 4 {
+		code = append(code, fmt.Sprintf("    subs %s, %s, %s", sizedReg(size, 3), old, b))
+	} else {
+		sh := 32 - 8*size
+		code = append(code, fmt.Sprintf("    lsl w3, %s, #%d", old, sh), fmt.Sprintf("    subs w3, w3, %s, lsl #%d", b, sh), fmt.Sprintf("    lsr w3, w3, #%d", sh))
+	}
 	l.cpol = carrySub
-	if size >= 4 {
-		return []string{fmt.Sprintf("    cmp %s, %s", old, b)}
-	}
-	sh := 32 - 8*size
-	return []string{fmt.Sprintf("    lsl w3, %s, #%d", old, sh), fmt.Sprintf("    cmp w3, %s, lsl #%d", b, sh)}
+	return append(code, l.parityAux("w3", true)...)
 }
 
-// logicFlags sets the flags of the logical operation armOp (and/orr/eor) on old and b
-// (carryClear: ANDS/TST clear C and V).
 func (l *Arm64Lifter) logicFlags(size int, armOp, old, b string) []string {
-	l.cpol = carryClear
-	r3 := sizedReg(size, 3)
+	code := []string{fmt.Sprintf("    %s %s, %s, %s", armOp, sizedReg(size, 3), old, b)}
 	if size >= 4 {
-		if armOp == "and" {
-			return []string{fmt.Sprintf("    tst %s, %s", old, b)}
-		}
-		return []string{fmt.Sprintf("    %s %s, %s, %s", armOp, r3, old, b), fmt.Sprintf("    tst %s, %s", r3, r3)}
+		code = append(code, fmt.Sprintf("    tst %s, %s", sizedReg(size, 3), sizedReg(size, 3)))
+	} else {
+		sh := 32 - 8*size
+		code = append(code, fmt.Sprintf("    lsl w4, w3, #%d", sh), "    tst w4, w4")
 	}
-	sh := 32 - 8*size
-	if armOp == "and" {
-		return []string{fmt.Sprintf("    lsl w3, %s, #%d", old, sh), fmt.Sprintf("    tst w3, %s, lsl #%d", b, sh)}
-	}
-	return []string{fmt.Sprintf("    %s w3, %s, %s", armOp, old, b), fmt.Sprintf("    lsl w3, w3, #%d", sh), "    tst w3, w3"}
+	l.cpol = carryClear
+	return append(code, l.parityAux("w3", false)...)
 }
 
-// exclusiveLoop wraps body (which computes the new value in w1/x1 from the old value in
-// w17/x17) in an LDAXR/STLXR retry loop on [x16], followed by DMB ISH: the exclusive pair alone
-// is acquire/release, not the full barrier of x86 LOCK. body must not read or write NZCV, as it
-// may run more than once.
 func (l *Arm64Lifter) exclusiveLoop(size int, body []string) []string {
 	l.labelCounter++
 	lbl := fmt.Sprintf("L_lock_loop_%d", l.labelCounter)
@@ -266,6 +261,14 @@ func (l *Arm64Lifter) liftLocked(inst disasm.Instruction, nextPC uint64, lines [
 				lines = append(lines, "    rmif x2, #63, #2") // C = bit 0 of x2
 			}
 		}
+		if flags {
+			ar := "add"
+			if op == x86asm.DEC {
+				ar = "sub"
+			}
+			lines = append(lines, "    eor w5, w17, #1", fmt.Sprintf("    %s w3, w17, #1", ar))
+			lines = append(lines, l.parityAux("w3", true)...)
+		}
 		return lines, true
 
 	case x86asm.NOT:
@@ -284,6 +287,8 @@ func (l *Arm64Lifter) liftLocked(inst disasm.Instruction, nextPC uint64, lines [
 			} else {
 				lines = append(lines, fmt.Sprintf("    negs %s, %s", sizedReg(size, 3), old))
 			}
+			lines = append(lines, "    mov w5, w17", "    neg w3, w17")
+			lines = append(lines, l.parityAux("w3", true)...)
 			l.cpol = carrySub
 		}
 		return lines, true
@@ -323,6 +328,7 @@ func (l *Arm64Lifter) liftLockedAdcSbb(inst disasm.Instruction, mem x86asm.Mem, 
 	if inst.SkipFlags {
 		return lines
 	}
+	lines = append(lines, fmt.Sprintf("    eor w5, w17, w%s", b[1:]))
 	if size >= 4 {
 		lines = append(lines, fmt.Sprintf("    cmp %s, #1", r4)) // C = CF
 		r3 := sizedReg(size, 3)
@@ -333,7 +339,7 @@ func (l *Arm64Lifter) liftLockedAdcSbb(inst disasm.Instruction, mem x86asm.Mem, 
 			lines = append(lines, fmt.Sprintf("    adcs %s, %s, %s", r3, old, b))
 			l.cpol = carryAdd
 		}
-		return lines
+		return append(lines, l.parityAux("w3", true)...)
 	}
 	ext, setf := "sxtb", "setf8"
 	if size == 2 {
@@ -356,7 +362,7 @@ func (l *Arm64Lifter) liftLockedAdcSbb(inst disasm.Instruction, mem x86asm.Mem, 
 		lines = append(lines, fmt.Sprintf("    ubfx w6, w6, #%d, #1", 8*size))
 		l.cpol = carryAdd
 	}
-	return append(lines, "    rmif x6, #63, #2") // C = bit 0 of x6
+	return append(append(lines, "    rmif x6, #63, #2"), l.parityAux("w3", true)...) // C = bit 0 of x6
 }
 
 // liftLockedBt lowers LOCK BTS/BTR/BTC with LDSETAL/LDCLRAL/LDEORAL of the bit mask. CF is the
@@ -459,6 +465,8 @@ func (l *Arm64Lifter) liftAtomicCmpxchg(mem x86asm.Mem, srcReg x86asm.Reg, nextP
 	lines = append(lines, lockAddr(mem, nextPC)...)
 	r0 := sizedReg(size, 0)
 	lines = append(lines, fmt.Sprintf("    casal%s %s, %s, [x16]", atomicSuffix(size), r0, b))
+	lines = append(lines, "    eor w5, w19, w0", "    sub w3, w19, w0")
+	lines = append(lines, l.parityAux("w3", true)...)
 	switch size {
 	case 8:
 		lines = append(lines, "    cmp x19, x0", "    mov x19, x0")

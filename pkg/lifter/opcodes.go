@@ -77,7 +77,7 @@ func IsOpcodeSupported(op x86asm.Op) bool {
 		x86asm.PSUBB, x86asm.PSUBW, x86asm.PSUBD, x86asm.PSUBQ,
 		x86asm.PSUBUSB, x86asm.PADDSW, x86asm.PADDSB, x86asm.PMAXUB, x86asm.PSUBSB,
 		x86asm.PMADDUBSW, x86asm.PADDUSB, x86asm.PCMPGTB, x86asm.VPABSB,
-		x86asm.PMULLW, x86asm.PMULHW, x86asm.PMADDWD,
+		x86asm.PMULLW, x86asm.PMULHW, x86asm.PMULHUW, x86asm.VPMULHUW, x86asm.PMADDWD,
 		x86asm.PACKSSDW, x86asm.PACKUSWB, x86asm.PACKSSWB,
 		x86asm.PINSRB, x86asm.PINSRW, x86asm.PINSRD, x86asm.PINSRQ,
 		x86asm.PSLLW, x86asm.PSRLW, x86asm.PSRAW, x86asm.PSRAD,

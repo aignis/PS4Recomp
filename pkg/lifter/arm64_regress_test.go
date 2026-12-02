@@ -222,7 +222,7 @@ func TestRegressNarrowOperands(t *testing.T) {
 	requireInOrder(t, "xchg byte", l[0], "and w2, w22, #0xff", "swpalb w2, w17, [x16]", "bfi x22, x17, #0, #8")
 
 	l = liftBlock(t, "0fc008") // xadd byte [rax], cl
-	requireInOrder(t, "xadd byte", l[0], "and w2, w21, #0xff", "ldaddalb w2, w17, [x16]", "lsl w3, w17, #24", "cmn w3, w2, lsl #24")
+	requireInOrder(t, "xadd byte", l[0], "and w2, w21, #0xff", "ldaddalb w2, w17, [x16]", "lsl w3, w17, #24", "adds w3, w3, w2, lsl #24")
 
 	l = liftBlock(t, "660fb108") // cmpxchg word [rax], cx
 	requireInOrder(t, "cmpxchg word", l[0], "and w0, w19, #0xffff", "casalh w0, w2, [x16]", "lsl w1, w19, #16", "cmp w1, w0, lsl #16")
@@ -232,7 +232,7 @@ func TestRegressNarrowOperands(t *testing.T) {
 // (the lifter used the raw FCMP NZCV), and PTEST leaves C in the subtract sense.
 func TestRegressCompareFlags(t *testing.T) {
 	l := liftBlock(t, "c5f82ec0") // vucomiss xmm0, xmm0
-	requireInOrder(t, "vucomiss", l[0], "fcmp s0, s0", "cset w2, vs", "axflag", "rmif x2, #0, #1")
+	requireInOrder(t, "vucomiss", l[0], "fcmp s0, s0", "cset w2, vs", "axflag", "strb w2, [x6, #0x9c]")
 
 	l = liftBlock(t, "dbf1") // fcomi st, st(1)
 	requireInOrder(t, "fcomi", l[0], "fcmp d28, d29", "axflag")

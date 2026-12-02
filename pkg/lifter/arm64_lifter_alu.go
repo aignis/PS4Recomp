@@ -404,6 +404,14 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 		x86asm.AND: "and", x86asm.TEST: "and", x86asm.OR: "orr", x86asm.XOR: "eor"}[op]
 	logical := !isAddSub
 
+	if flags && isAddSub {
+		bw := "w" + b[1:]
+		if imm, ok := src.(x86asm.Imm); ok {
+			lines = append(lines, loadImm32("w6", uint32(imm))...)
+			bw = "w6"
+		}
+		lines = append(lines, fmt.Sprintf("    eor w5, w%s, %s", a[1:], bw))
+	}
 	// res: where the result is computed ("" for CMP/TEST).
 	res := a
 	if !dstIsMem && size >= 4 {
@@ -412,9 +420,9 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 		res = "w17"
 	}
 	if compareOnly {
-		res = "wzr"
+		res = "w3"
 		if size == 8 {
-			res = "xzr"
+			res = "x3"
 		}
 	}
 
@@ -423,9 +431,9 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 		case !flags:
 			lines = append(lines, fmt.Sprintf("    %s %s, %s, %s", armOp, res, a, b))
 		case compareOnly && armOp == "and":
-			lines = append(lines, fmt.Sprintf("    tst %s, %s", a, b))
+			lines = append(lines, fmt.Sprintf("    ands %s, %s, %s", res, a, b))
 		case compareOnly:
-			lines = append(lines, fmt.Sprintf("    cmp %s, %s", a, b))
+			lines = append(lines, fmt.Sprintf("    subs %s, %s, %s", res, a, b))
 		case armOp == "and":
 			lines = append(lines, fmt.Sprintf("    ands %s, %s, %s", res, a, b))
 		case logical: // ORR/EOR have no flag-setting form
@@ -450,9 +458,7 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 			} else {
 				lines = append(lines, fmt.Sprintf("    %ss w17, w17, %s, lsl #%d", armOp, b, sh))
 			}
-			if !compareOnly {
-				lines = append(lines, fmt.Sprintf("    lsr w17, w17, #%d", sh))
-			}
+			lines = append(lines, fmt.Sprintf("    lsr w17, w17, #%d", sh))
 		} else {
 			lines = append(lines, fmt.Sprintf("    %s w17, %s, %s", armOp, a, b))
 		}
@@ -466,6 +472,13 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 		default:
 			l.cpol = carrySub
 		}
+	}
+	if flags {
+		r := res
+		if size < 4 {
+			r = "w17"
+		}
+		lines = append(lines, l.parityAux(r, isAddSub)...)
 	}
 	if compareOnly {
 		return lines, nil
@@ -547,6 +560,9 @@ func (l *Arm64Lifter) liftIncDec(inst disasm.Instruction, nextPC uint64, lines [
 		return lines, nil
 	}
 	lines = append(lines, load...)
+	if !inst.SkipFlags {
+		lines = append(lines, fmt.Sprintf("    eor w5, w%s, #1", val[1:]))
+	}
 	arith := "add"
 	if inst.Inst.Op == x86asm.DEC {
 		arith = "sub"
@@ -565,6 +581,7 @@ func (l *Arm64Lifter) liftIncDec(inst disasm.Instruction, nextPC uint64, lines [
 			fmt.Sprintf("    %s w3, %s", ext, val),
 			fmt.Sprintf("    %s w3, w3, #1", arith),
 			fmt.Sprintf("    %s w3", setf))
+		lines = append(lines, l.parityAux("w3", true)...)
 		lines = append(lines, store("w3")...)
 	default:
 		keepC := !inst.CarryDead
@@ -575,6 +592,7 @@ func (l *Arm64Lifter) liftIncDec(inst disasm.Instruction, nextPC uint64, lines [
 		if keepC {
 			lines = append(lines, "    rmif x2, #63, #2") // C = bit 0 of x2
 		}
+		lines = append(lines, l.parityAux(val, true)...)
 		lines = append(lines, store(val)...)
 	}
 	return lines, nil
@@ -599,15 +617,18 @@ func (l *Arm64Lifter) liftNegNot(inst disasm.Instruction, nextPC uint64, lines [
 		lines = append(lines, store(val)...)
 		return lines, nil
 	}
+	lines = append(lines, fmt.Sprintf("    mov w5, w%s", val[1:]))
 	if size < 4 {
 		sh := 32 - 8*size
 		lines = append(lines,
 			fmt.Sprintf("    lsl w3, %s, #%d", val, sh),
 			"    negs w3, w3",
 			fmt.Sprintf("    lsr w3, w3, #%d", sh))
+		lines = append(lines, l.parityAux("w3", true)...)
 		lines = append(lines, store("w3")...)
 	} else {
 		lines = append(lines, fmt.Sprintf("    negs %s, %s", val, val))
+		lines = append(lines, l.parityAux(val, true)...)
 		lines = append(lines, store(val)...)
 	}
 	l.cpol = carrySub
@@ -696,6 +717,9 @@ func (l *Arm64Lifter) liftShift(inst disasm.Instruction, nextPC uint64, lines []
 				lines = append(lines, fmt.Sprintf("    cbz w1, %s", skip))
 			}
 			lines = append(lines, fmt.Sprintf("    tst %s, %s", val, val))
+			if !rotate {
+				lines = append(lines, l.parityAux(val, false)...)
+			}
 			if skip != "" {
 				lines = append(lines, skip+":")
 			}
@@ -841,6 +865,9 @@ func (l *Arm64Lifter) liftShift(inst disasm.Instruction, nextPC uint64, lines []
 			}
 			lines = append(lines, "    rmif x2, #0, #3") // C = bit 1, V = bit 0
 			l.cpol = outPol
+		}
+		if !rotate {
+			lines = append(lines, l.parityAux("w0", false)...)
 		}
 		if skip != "" {
 			lines = append(lines, skip+":")
@@ -1181,6 +1208,8 @@ func (l *Arm64Lifter) liftXadd(inst disasm.Instruction, nextPC uint64, lines []s
 		} else {
 			lines = append(lines, fmt.Sprintf("    adds %s3, %s17, %s2", r, r, r))
 		}
+		lines = append(lines, "    eor w5, w17, w2")
+		lines = append(lines, l.parityAux("w0", true)...)
 		l.cpol = carryAdd
 	}
 	if dstReg, okDst := dst.(x86asm.Reg); okDst {
@@ -1231,6 +1260,8 @@ func (l *Arm64Lifter) liftCmpxchg(inst disasm.Instruction, nextPC uint64, lines 
 
 	if dstReg, okDst := dst.(x86asm.Reg); okDst {
 		if dstDesc, okDstDesc := arm64RegMap[dstReg]; okDstDesc {
+			lines = append(lines, fmt.Sprintf("    eor w5, w19, %s", dstDesc.W), fmt.Sprintf("    sub w3, w19, %s", dstDesc.W))
+			lines = append(lines, l.parityAux("w3", true)...)
 			switch sz {
 			case 1:
 				lines = append(lines, "    lsl w0, w19, #24")
@@ -1434,6 +1465,13 @@ func (l *Arm64Lifter) liftAdcSbb(inst disasm.Instruction, nextPC uint64, isSbb b
 			return lines, nil
 		}
 	}
+	if flags {
+		bw := "w0"
+		if bReg != "" {
+			bw = "w" + bReg
+		}
+		lines = append(lines, fmt.Sprintf("    eor w5, w%s, %s", res[1:], bw))
+	}
 	if size >= 4 {
 		if bReg == "" {
 			bReg = "0"
@@ -1498,6 +1536,9 @@ func (l *Arm64Lifter) liftAdcSbb(inst disasm.Instruction, nextPC uint64, isSbb b
 		res = "w3"
 	}
 
+	if flags {
+		lines = append(lines, l.parityAux(res, true)...)
+	}
 	resX := "x" + res[1:]
 	if dstIsReg && size >= 4 {
 		return lines, nil
@@ -1772,6 +1813,7 @@ func (l *Arm64Lifter) liftPopcnt(inst disasm.Instruction, nextPC uint64, lines [
 		fmt.Sprintf("    lsr %s0, %s0, #%d", r, r, map[string]int{"x": 56, "w": 24}[r]))
 	if !inst.SkipFlags {
 		lines = append(lines, fmt.Sprintf("    tst %s0, %s0", r, r))
+		lines = append(lines, l.clearParityAux()...)
 		l.cpol = carryClear
 	}
 	wc, _ := writeRegFrom(dstReg, "x0", "w0")
@@ -2067,12 +2109,15 @@ func (l *Arm64Lifter) liftFlagsOp(inst disasm.Instruction, lines []string) ([]st
 		// (JP/JNP/SETP/CMOVP) follows a (V)(U)COMIS or FUCOMI(P); the AF/PF consumers are clang's
 		// LAHF ... SAHF pairs around an overflow check (2 TLOU / 5 U4 sites, AH only restored)
 		// and one PUSHFQ in a context save. None reads AF or PF of an integer operation.
+		lines = append(lines, l.hostContext("x6")...)
 		lines = append(lines,
 			"    cset w0, mi",
 			"    cset w1, eq",
 			fmt.Sprintf("    cset w2, %s", l.carryCond(true)),
 			"    orr w0, w2, w0, lsl #7",
 			"    orr w0, w0, w1, lsl #6",
+			"    ldrb w1, [x6, #0x9c]", "    orr w0, w0, w1, lsl #2",
+			"    ldrb w1, [x6, #0x9d]", "    orr w0, w0, w1, lsl #4",
 			"    orr w0, w0, #2",
 			"    bfi x19, x0, #8, #8")
 	case x86asm.SAHF:
@@ -2080,6 +2125,8 @@ func (l *Arm64Lifter) liftFlagsOp(inst disasm.Instruction, lines []string) ([]st
 			"    ubfx w0, w19, #8, #8", // AH
 			"    rmif x0, #4, #12",     // N = SF (bit 7), Z = ZF (bit 6)
 			"    rmif x0, #63, #2")     // C = CF (bit 0)
+		lines = append(lines, l.hostContext("x6")...)
+		lines = append(lines, "    ubfx w1, w0, #2, #1", "    strb w1, [x6, #0x9c]", "    ubfx w1, w0, #4, #1", "    strb w1, [x6, #0x9d]")
 		l.cpol = carryAdd
 	}
 	return lines, nil
@@ -2182,6 +2229,7 @@ func (l *Arm64Lifter) liftShldShrd(inst disasm.Instruction, nextPC uint64, lines
 			lines = append(lines, fmt.Sprintf("    cmn wzr, w5, lsl #%d", 32-bits))
 		}
 		lines = append(lines, "    rmif x2, #0, #3")
+		lines = append(lines, l.parityAux("w5", false)...)
 		l.cpol = outPol
 	}
 	res := "w5"

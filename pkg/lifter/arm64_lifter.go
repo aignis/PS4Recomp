@@ -189,6 +189,7 @@ func getVectorDesc(reg x86asm.Reg) (isYmm bool, lowQ, highQ, lowV, highV, lowS, 
 
 // Arm64Lifter translates x86-64 instructions directly into Apple Silicon ARM64 assembly (.s).
 type Arm64Lifter struct {
+	parityDead    bool
 	knownFuncs    map[uint64]bool
 	currentFn     *disasm.Function
 	unsuppCounter uint64
@@ -216,8 +217,7 @@ func (l *Arm64Lifter) instText(inst x86asm.Inst) string {
 	return s
 }
 
-// x86 flags live in NZCV: N = SF, Z = ZF, V = OF (PF after an FP compare, the only place PF
-// is modeled), and C = CF in one of the senses below. The sense is tracked statically while a
+// x86 flags live in NZCV: N = SF, Z = ZF, V = OF; PF and AF live in the host GuestContext prefix, and C = CF in one of the senses below. The sense is tracked statically while a
 // block is lifted; at every block boundary it is carrySub.
 type carryPol uint8
 
@@ -367,10 +367,17 @@ func x86CondIndex(op x86asm.Op) (int, bool) {
 // changes the tracked sense).
 func (l *Arm64Lifter) condFor(cc int) ([]string, string) {
 	switch cc {
-	case 0, 10: // O; P (V holds PF after FP compares)
+	case 0: // OF always lives in V
 		return nil, "vs"
-	case 1, 11:
+	case 1:
 		return nil, "vc"
+	case 10, 11:
+		code := l.hostContext("x16")
+		code = append(code, "    ldrb w0, [x16, #0x9c]")
+		if cc == 10 {
+			return code, "pf"
+		}
+		return code, "npf"
 	case 2: // B: CF = 1
 		return nil, l.carryCond(true)
 	case 3: // AE: CF = 0
@@ -766,6 +773,10 @@ func writeMemFrom(mem x86asm.Mem, nextPC uint64, size int, srcX string, srcW str
 
 func invertArm64Cond(cond string) string {
 	switch cond {
+	case "pf":
+		return "npf"
+	case "npf":
+		return "pf"
 	case "eq":
 		return "ne"
 	case "ne":
@@ -802,6 +813,7 @@ func invertArm64Cond(cond string) string {
 // LiftInstructionToBuf translates a single x86 instruction into ARM64 assembly instructions.
 func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint64, fn *disasm.Function, dst []string) ([]string, error) {
 	start := len(dst)
+	l.parityDead = inst.ParityDead
 	lines, err := l.liftInstructionInternal(inst, nextPC, fn, dst)
 	if err == nil && inst.Inst.Op == x86asm.CALL {
 		// Flags are dead after a call (System V ABI); any sense is consistent.
@@ -1317,6 +1329,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 
 	case x86asm.CALL:
+		lines = append(lines, l.normalizeCarry()...)
 		if rel, ok := args[0].(x86asm.Rel); ok {
 			target := uint64(int64(nextPC) + int64(rel))
 			lines = append(lines, "    sub x26, x26, #8")
@@ -1353,6 +1366,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 
 	case x86asm.RET:
+		lines = append(lines, l.normalizeCarry()...)
 		lines = append(lines, "    ldr x16, [x28, x26]")
 		lines = append(lines, "    add x26, x26, #8")
 		lines = append(lines, "    ldr x30, [sp], #16")
@@ -1987,7 +2001,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 	case x86asm.PMULDQ, x86asm.VPMULDQ:
 		return l.liftPmuldq(inst, nextPC, lines)
 
-	case x86asm.PMULHW, x86asm.VPMULHW:
+	case x86asm.PMULHW, x86asm.VPMULHW, x86asm.PMULHUW, x86asm.VPMULHUW:
 		return l.liftPmulhw(inst, nextPC, lines)
 
 	case x86asm.VPHMINPOSUW:
@@ -2093,17 +2107,17 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 						inv := invertArm64Cond(cond)
 						skipLabel := fmt.Sprintf("L_fn_0x%x_skip_%d", fn.EntryAddr, l.labelCounter)
 						l.labelCounter++
-						lines = append(lines, fmt.Sprintf("    b.%s %s", inv, skipLabel))
+						lines = append(lines, armFlagBranch(inv, skipLabel))
 						lines = append(lines, fmt.Sprintf("    b %s", lbl))
 						lines = append(lines, fmt.Sprintf("%s:", skipLabel))
 					} else {
-						lines = append(lines, fmt.Sprintf("    b.%s %s", cond, lbl))
+						lines = append(lines, armFlagBranch(cond, lbl))
 					}
 				} else {
 					inv := invertArm64Cond(cond)
 					skipLabel := fmt.Sprintf("L_fn_0x%x_skip_%d", fn.EntryAddr, l.labelCounter)
 					l.labelCounter++
-					lines = append(lines, fmt.Sprintf("    b.%s %s", inv, skipLabel))
+					lines = append(lines, armFlagBranch(inv, skipLabel))
 					lines = append(lines, l.branchTo(fn, target)...)
 					lines = append(lines, fmt.Sprintf("%s:", skipLabel))
 				}

@@ -374,7 +374,7 @@ func (l *Arm64Lifter) liftPmuldq(inst disasm.Instruction, nextPC uint64, lines [
 	return lines, nil
 }
 
-// liftPmulhw handles PMULHW and VPMULHW.
+// liftPmulhw handles signed and unsigned packed high-word multiplication.
 func (l *Arm64Lifter) liftPmulhw(inst disasm.Instruction, nextPC uint64, lines []string) ([]string, error) {
 	lines, handled, err := l.liftMmxBinary(inst, nextPC, lines)
 	if err != nil {
@@ -385,7 +385,13 @@ func (l *Arm64Lifter) liftPmulhw(inst disasm.Instruction, nextPC uint64, lines [
 	}
 
 	op := inst.Inst.Op
-	isAvx := (op == x86asm.VPMULHW)
+	isAvx := op == x86asm.VPMULHW || op == x86asm.VPMULHUW
+	mulLow := "    smull  v20.4s, %s.4h, %s.4h"
+	mulHigh := "    smull2 v21.4s, %s.8h, %s.8h"
+	if op == x86asm.PMULHUW || op == x86asm.VPMULHUW {
+		mulLow = "    umull  v20.4s, %s.4h, %s.4h"
+		mulHigh = "    umull2 v21.4s, %s.8h, %s.8h"
+	}
 
 	var dstReg, s1Reg x86asm.Reg
 	var src2 x86asm.Arg
@@ -423,8 +429,8 @@ func (l *Arm64Lifter) liftPmulhw(inst disasm.Instruction, nextPC uint64, lines [
 
 	emitLanePmulhw := func(dLane, s1Lane, s2Lane string) {
 		lines = append(lines,
-			fmt.Sprintf("    smull  v20.4s, %s.4h, %s.4h", s1Lane, s2Lane),
-			fmt.Sprintf("    smull2 v21.4s, %s.8h, %s.8h", s1Lane, s2Lane),
+			fmt.Sprintf(mulLow, s1Lane, s2Lane),
+			fmt.Sprintf(mulHigh, s1Lane, s2Lane),
 			fmt.Sprintf("    uzp2   %s.8h, v20.8h, v21.8h", dLane),
 		)
 	}
@@ -611,8 +617,8 @@ func (l *Arm64Lifter) liftAes(inst disasm.Instruction, nextPC uint64, lines []st
 	return lines, nil
 }
 
-// liftPushfq handles PUSHFQ: SF, ZF, CF (in the tracked carry sense) and OF from NZCV, DF from
-// GuestContext.df, IF and bit 1 set; AF and PF are not modeled.
+// liftPushfq handles PUSHFQ: SF, ZF, CF (in the tracked carry sense) and OF from NZCV, PF/AF/DF from
+// the host GuestContext, IF and bit 1 set.
 func (l *Arm64Lifter) liftPushfq(inst disasm.Instruction, lines []string) ([]string, error) {
 	lines = append(lines, l.emitLoadCtxPtr("x4")...)
 	lines = append(lines,
@@ -623,6 +629,8 @@ func (l *Arm64Lifter) liftPushfq(inst disasm.Instruction, lines []string) ([]str
 		"    orr w0, w2, w0, lsl #7",
 		"    orr w0, w0, w1, lsl #6",
 		"    orr w0, w0, w3, lsl #11",
+		"    ldrb w1, [x4, #0x9c]", "    orr w0, w0, w1, lsl #2",
+		"    ldrb w1, [x4, #0x9d]", "    orr w0, w0, w1, lsl #4",
 		"    ldrb w1, [x4, #0x9e]", // df
 		"    orr w0, w0, w1, lsl #10",
 		"    mov w1, #0x202",
@@ -641,8 +649,10 @@ func (l *Arm64Lifter) liftPopfq(inst disasm.Instruction, lines []string) ([]stri
 		"    add x26, x26, #8",
 		"    ubfx w1, w0, #10, #1",
 		"    strb w1, [x4, #0x9e]", // df
-		"    rmif x0, #4, #12",     // N = bit 7, Z = bit 6
-		"    rmif x0, #63, #2",     // C = bit 0
+		"    ubfx w1, w0, #2, #1", "    strb w1, [x4, #0x9c]",
+		"    ubfx w1, w0, #4, #1", "    strb w1, [x4, #0x9d]",
+		"    rmif x0, #4, #12", // N = bit 7, Z = bit 6
+		"    rmif x0, #63, #2", // C = bit 0
 		"    ubfx w1, w0, #11, #1",
 		"    rmif x1, #0, #1", // V = bit 11
 	)

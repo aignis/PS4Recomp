@@ -218,21 +218,17 @@ func (l *Arm64Lifter) liftLods(inst disasm.Instruction, width int, lines []strin
 // strCompare sets NZCV from lhs - rhs at the operand width (x86 CF in the sub sense). 8/16-bit
 // operands are compared in the top bits of a W register, so N, C and V are those of the narrow
 // subtraction. lhs is "x19" (AL/AX/EAX/RAX) or a loaded scratch value; scratch x4.
-func strCompare(width int, lhs, rhs string) []string {
-	switch width {
-	case 1, 2:
-		sh := 32 - 8*width
-		return []string{
-			fmt.Sprintf("    lsl w4, w%s, #%d", lhs[1:], sh),
-			fmt.Sprintf("    cmp w4, w%s, lsl #%d", rhs[1:], sh),
-		}
-	case 4:
-		return []string{fmt.Sprintf("    cmp w%s, w%s", lhs[1:], rhs[1:])}
+func (l *Arm64Lifter) strCompare(width int, lhs, rhs string) []string {
+	code := []string{fmt.Sprintf("    eor w5, w%s, w%s", lhs[1:], rhs[1:])}
+	if width >= 4 {
+		code = append(code, fmt.Sprintf("    subs %s3, %s%s, %s%s", map[bool]string{true: "x", false: "w"}[width == 8], map[bool]string{true: "x", false: "w"}[width == 8], lhs[1:], map[bool]string{true: "x", false: "w"}[width == 8], rhs[1:]))
+	} else {
+		sh := 32 - width*8
+		code = append(code, fmt.Sprintf("    lsl w3, w%s, #%d", lhs[1:], sh), fmt.Sprintf("    subs w3, w3, w%s, lsl #%d", rhs[1:], sh), fmt.Sprintf("    lsr w3, w3, #%d", sh))
 	}
-	return []string{fmt.Sprintf("    cmp x%s, x%s", lhs[1:], rhs[1:])}
+	return append(code, l.parityAux("w3", true)...)
 }
 
-// strLoad returns the zero-extending load of one element.
 func strLoad(width int, dst, addr string) string {
 	switch width {
 	case 1:
@@ -252,7 +248,7 @@ func strLoad(width int, dst, addr string) string {
 func (l *Arm64Lifter) liftScas(inst disasm.Instruction, width int, lines []string) ([]string, error) {
 	lines = append(lines, l.strStep(width)...)
 	body := []string{strLoad(width, "x16", "x24"), "    sub x24, x24, x7"}
-	return l.liftRepCompare(inst, "scas", body, strCompare(width, "x19", "x16"), lines), nil
+	return l.liftRepCompare(inst, "scas", body, l.strCompare(width, "x19", "x16"), lines), nil
 }
 
 func (l *Arm64Lifter) liftCmps(inst disasm.Instruction, width int, lines []string) ([]string, error) {
@@ -263,7 +259,7 @@ func (l *Arm64Lifter) liftCmps(inst disasm.Instruction, width int, lines []strin
 		"    sub x23, x23, x7",
 		"    sub x24, x24, x7",
 	}
-	return l.liftRepCompare(inst, "cmps", body, strCompare(width, "x16", "x17"), lines), nil
+	return l.liftRepCompare(inst, "cmps", body, l.strCompare(width, "x16", "x17"), lines), nil
 }
 
 func (l *Arm64Lifter) liftRepCompare(inst disasm.Instruction, name string, body, cmp, lines []string) []string {

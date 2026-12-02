@@ -9,13 +9,9 @@ import (
 
 // Helper to load context pointer into a GPR (e.g. x16).
 func (l *Arm64Lifter) emitLoadCtxPtr(reg string) []string {
-	return []string{
-		fmt.Sprintf("    add  %s, x27, #0x70", reg),
-		fmt.Sprintf("    ldr  %s, [x28, %s]", reg, reg),
-	}
+	return l.hostContext(reg)
 }
 
-// mmxOffset returns the byte offset of mmx[idx] within GuestContext.
 func mmxOffset(idx int) int {
 	return 0x2f0 + idx*8
 }
@@ -238,7 +234,7 @@ func (l *Arm64Lifter) liftMmxBinary(inst disasm.Instruction, nextPC uint64, line
 	case x86asm.PMULHW:
 		lines = append(lines,
 			"    smull v18.4s, v16.4h, v17.4h",
-			"    uzp2 v16.4h, v18.4h, v18.4h",
+			"    uzp2 v16.8h, v18.8h, v18.8h",
 		)
 	case x86asm.PMADDUBSW:
 		lines = append(lines,
@@ -252,7 +248,7 @@ func (l *Arm64Lifter) liftMmxBinary(inst disasm.Instruction, nextPC uint64, line
 	case x86asm.PMULHUW:
 		lines = append(lines,
 			"    umull v18.4s, v16.4h, v17.4h",
-			"    uzp2 v16.4h, v18.4h, v18.4h",
+			"    uzp2 v16.8h, v18.8h, v18.8h",
 		)
 	case x86asm.PMAXSW:
 		lines = append(lines, "    smax v16.4h, v16.4h, v17.4h")

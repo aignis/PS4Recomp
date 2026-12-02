@@ -37,3 +37,23 @@ func parityEffect(inst x86asm.Inst) (reads, kills uint8) {
 	}
 	return 0, 0
 }
+
+// AnalyzeParityLiveness proves PF dead using the shared solver while preserving
+// all other flag annotations supplied by a caller that owns its CFG.
+func AnalyzeParityLiveness(fn *Function, isFunc func(uint64) bool) {
+	if fn == nil {
+		return
+	}
+	saved := make(map[uint64][]Instruction, len(fn.Blocks))
+	for addr, b := range fn.Blocks {
+		saved[addr] = append([]Instruction(nil), b.Insts...)
+	}
+	analyzeCarryOverflowLiveness(fn, isFunc)
+	for addr, b := range fn.Blocks {
+		for i := range b.Insts {
+			pf := b.Insts[i].ParityDead
+			b.Insts[i] = saved[addr][i]
+			b.Insts[i].ParityDead = pf
+		}
+	}
+}

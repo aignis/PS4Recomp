@@ -46,12 +46,14 @@ func (l *Arm64Lifter) liftFpAlu(inst disasm.Instruction, nextPC uint64, armOp st
 }
 
 // fpCompareFlags converts the NZCV of an ARM FCMP (lt 1000, eq 0110, gt 0010, unordered 0011)
-// into the lifter's x86 model of (U)COMIS/FCOMI flags: Z = ZF, C = !CF (carrySub), V = PF, N = 0
+// into the lifter's x86 model of (U)COMIS/FCOMI flags: Z = ZF, C = !CF (carrySub), V = OF = 0, N = 0
 // (lt 0000, eq 0110, gt 0010, unordered 0101). AXFLAG gives Z = ZF and C = !CF and clears N and
-// V; V is then set from the unordered result captured before.
+// V; PF is stored separately from the captured unordered result.
 func (l *Arm64Lifter) fpCompareFlags() []string {
 	l.cpol = carrySub
-	return []string{"    cset w2, vs", "    axflag", "    rmif x2, #0, #1"}
+	code := []string{"    cset w2, vs", "    axflag"}
+	code = append(code, l.hostContext("x6")...)
+	return append(code, "    strb w2, [x6, #0x9c]", "    strb wzr, [x6, #0x9d]")
 }
 
 // liftFpCmp handles UCOMISS, UCOMISD, COMISS, COMISD, VUCOMISS, VUCOMISD, VCOMISS, and VCOMISD.
