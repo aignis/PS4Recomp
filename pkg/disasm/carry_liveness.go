@@ -20,6 +20,7 @@ const (
 	flagCF uint8 = 1 << iota
 	flagOF
 	flagPF
+	flagAF
 )
 
 // carryOverflowEffect returns the CF/OF bits an instruction reads (before writing) and the bits
@@ -275,7 +276,7 @@ func analyzeCarryOverflowLiveness(fn *Function, isFunc func(uint64) bool) {
 		s, u := blockSuccessors(fn, b, isFunc)
 		infos[addr] = &info{succs: s, unknown: u}
 	}
-	all := flagCF | flagOF | flagPF
+	all := flagCF | flagOF | flagPF | flagAF
 	for changed := true; changed; {
 		changed = false
 		for i := len(fn.BlockOrder) - 1; i >= 0; i-- {
@@ -285,10 +286,11 @@ func analyzeCarryOverflowLiveness(fn *Function, isFunc func(uint64) bool) {
 				continue
 			}
 			var live uint8
-			// Unlike the existing CF/OF ABI policy, keep PF at exits: an
-			// external continuation has no local proof of parity observability.
-			if len(bi.succs) == 0 {
-				live |= flagPF
+			// Unlike the CF/OF ABI policy, PF/AF remain live at every external
+			// continuation, including mixed local/external jump-table targets.
+			_, external := blockSuccessors(fn, b, nil)
+			if len(bi.succs) == 0 || external {
+				live |= flagPF | flagAF
 			}
 			if bi.unknown {
 				live = all
@@ -303,8 +305,12 @@ func analyzeCarryOverflowLiveness(fn *Function, isFunc func(uint64) bool) {
 				in.CarryDead = live&flagCF == 0
 				in.OverflowDead = live&flagOF == 0
 				in.ParityDead = live&flagPF == 0
+				in.AuxiliaryDead = live&flagAF == 0
 				reads, kills := carryOverflowEffect(in.Inst)
 				pr, pk := parityEffect(in.Inst)
+				ar, ak := auxiliaryEffect(in.Inst)
+				reads |= ar
+				kills |= ak
 				reads |= pr
 				kills |= pk
 				live = (live &^ kills) | reads

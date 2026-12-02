@@ -23,6 +23,8 @@ type Instruction struct {
 	OverflowDead bool
 	// ParityDead is false unless PF is proved unobservable on every successor.
 	ParityDead bool
+	// AuxiliaryDead requires a proof that no continuation observes AF.
+	AuxiliaryDead bool
 }
 
 // BasicBlock represents a straight-line sequence of instructions.

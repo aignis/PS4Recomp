@@ -38,8 +38,9 @@ func parityEffect(inst x86asm.Inst) (reads, kills uint8) {
 	return 0, 0
 }
 
-// AnalyzeParityLiveness proves PF dead using the shared solver while preserving
-// all other flag annotations supplied by a caller that owns its CFG.
+// AnalyzeParityLiveness proves PF and AF dead using the shared solver while
+// preserving all other annotations supplied by a caller that owns its CFG.
+// The historical exported name is retained for existing replay callers.
 func AnalyzeParityLiveness(fn *Function, isFunc func(uint64) bool) {
 	if fn == nil {
 		return
@@ -52,8 +53,10 @@ func AnalyzeParityLiveness(fn *Function, isFunc func(uint64) bool) {
 	for addr, b := range fn.Blocks {
 		for i := range b.Insts {
 			pf := b.Insts[i].ParityDead
+			af := b.Insts[i].AuxiliaryDead
 			b.Insts[i] = saved[addr][i]
 			b.Insts[i].ParityDead = pf
+			b.Insts[i].AuxiliaryDead = af
 		}
 	}
 }

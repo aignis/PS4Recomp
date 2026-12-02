@@ -11,6 +11,7 @@ func (l *Arm64Lifter) hostContext(reg string) []string {
 // x4/x5/x6 are scratch; callers retain original operand XOR in w5 for AF.
 // No instruction here changes NZCV; V remains OF, including across block joins.
 func (l *Arm64Lifter) parityAux(result string, auxiliary bool) []string {
+	auxiliary = auxiliary && !l.auxiliaryDead
 	if l.parityDead && !auxiliary {
 		return nil
 	}
@@ -35,11 +36,17 @@ func (l *Arm64Lifter) parityAux(result string, auxiliary bool) []string {
 }
 
 func (l *Arm64Lifter) clearParityAux() []string {
+	if l.parityDead && l.auxiliaryDead {
+		return nil
+	}
 	code := l.hostContext("x6")
 	if !l.parityDead {
 		code = append(code, "    strb wzr, [x6, #0x9c]")
 	}
-	return append(code, "    strb wzr, [x6, #0x9d]")
+	if !l.auxiliaryDead {
+		code = append(code, "    strb wzr, [x6, #0x9d]")
+	}
+	return code
 }
 
 // Parity branch tokens do not consume or overwrite canonical NZCV.

@@ -190,6 +190,7 @@ func getVectorDesc(reg x86asm.Reg) (isYmm bool, lowQ, highQ, lowV, highV, lowS, 
 // Arm64Lifter translates x86-64 instructions directly into Apple Silicon ARM64 assembly (.s).
 type Arm64Lifter struct {
 	parityDead    bool
+	auxiliaryDead bool
 	knownFuncs    map[uint64]bool
 	currentFn     *disasm.Function
 	unsuppCounter uint64
@@ -814,6 +815,7 @@ func invertArm64Cond(cond string) string {
 func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint64, fn *disasm.Function, dst []string) ([]string, error) {
 	start := len(dst)
 	l.parityDead = inst.ParityDead
+	l.auxiliaryDead = inst.AuxiliaryDead
 	lines, err := l.liftInstructionInternal(inst, nextPC, fn, dst)
 	if err == nil && inst.Inst.Op == x86asm.CALL {
 		// Flags are dead after a call (System V ABI); any sense is consistent.
