@@ -32,7 +32,8 @@ func main() {
 	for _, width := range []int{32, 64} {
 		for _, dec := range []bool{false, true} {
 			for _, op := range []byte{0x01, 0x29, 0x39, 0x85, 0x21, 0x09, 0x31} {
-				for _, alias := range []bool{false, true} {
+				for _, form := range []int{0, 1, 2} {
+					alias := form == 1
 					// Producer ECX/RCX; killer EDX/ECX (alias). Keep operand forms literal
 					// so native bytes and the decoded/lowered pair share exactly one input.
 					a := []byte{0xff, 0xc1}
@@ -42,6 +43,14 @@ func main() {
 					b := []byte{op, 0xca}
 					if alias {
 						b[1] = 0xc9
+					}
+					if form == 2 {
+						group := map[byte]byte{0x01: 0xc2, 0x29: 0xea, 0x39: 0xfa, 0x21: 0xe2, 0x09: 0xca, 0x31: 0xf2}
+						if op == 0x85 {
+							b = []byte{0xf7, 0xc2, 0xff, 0xff, 0xff, 0x7f}
+						} else {
+							b = []byte{0x83, group[op], 0x7f}
+						}
 					}
 					pc := uint64(0x7ccdd)
 					if width == 64 {
@@ -60,7 +69,7 @@ func main() {
 					k := pc + uint64(x.Inst.Len)
 					y := decode(k, b)
 					fn.Blocks[pc] = &disasm.BasicBlock{StartAddr: pc, Insts: []disasm.Instruction{x, y}}
-					row := map[string]interface{}{"pc": pc, "stop": k + uint64(y.Inst.Len), "hex": hex.EncodeToString(append(a, b...)), "name": fmt.Sprintf("w%d-dec%v-op%x-alias%v", width, dec, op, alias)}
+					row := map[string]interface{}{"pc": pc, "stop": k + uint64(y.Inst.Len), "hex": hex.EncodeToString(append(a, b...)), "name": fmt.Sprintf("w%d-dec%v-op%x-form%d", width, dec, op, form)}
 					for _, mode := range []string{"off", "on"} {
 						if mode == "on" {
 							must(disasm.ApplyDeadFlagsPilot(fn))
