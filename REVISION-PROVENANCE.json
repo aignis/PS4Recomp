@@ -1,0 +1,104 @@
+{
+  "source_commit": "ff6cb04e9a7d8c4dd2913bbac408cee7166d922d",
+  "source_repository": "https://github.com/wie-project/PS4Recomp",
+  "snapshot": "Full eligible text tree; generated game outputs, binary fixtures/images and workflows excluded",
+  "excluded": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "signals": [
+        "asset/binary/workflow exclusion"
+      ]
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "signals": [
+        "asset/binary/workflow exclusion"
+      ]
+    },
+    {
+      "path": "hello_world.elf",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/blood_test_01.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/blood_test_02.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/graphics_test_01.png",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/graphics_test_02.png",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/last_test_01.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/silk_test_01.png",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/uncharted_test_01.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/uncharted_test_02.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/yakuza_test_01.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "images/yakuza_test_02.jpg",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    },
+    {
+      "path": "pkg/elfloader/known_names.txt.gz",
+      "signals": [
+        "non-UTF8",
+        "binary NUL"
+      ]
+    }
+  ],
+  "limits": "This is the declared 133 compiler branch; not evidence that it generated every inherited corpus object. No builds performed."
+}
