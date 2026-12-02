@@ -1,0 +1,10 @@
+tools/
+*.DS_Store
+.DS_Store
+/ps4-recomp
+/ps4recomp
+/bin/
+/build/
+libgcn_recompiler.a
+pkg/thirdparty/assets/*
+!pkg/thirdparty/assets/.gitkeep
