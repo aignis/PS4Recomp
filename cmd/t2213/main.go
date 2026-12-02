@@ -156,10 +156,7 @@ func reemit(image []byte, source, out string, recordUnsupported bool) {
 			}
 			ops = append(ops, line)
 		}
-		valid := len(ops) >= 4 && strings.HasPrefix(ops[0], "adrp x0, _shim_") && strings.HasPrefix(ops[1], "add  x0, x0, _shim_") && ops[len(ops)-1] == "b    _recomp_call_shim"
-		for _, op := range ops[2 : len(ops)-1] {
-			valid = valid && (strings.HasPrefix(op, "movz x1, #0x") || strings.HasPrefix(op, "movk x1, #0x"))
-		}
+		valid := validSavedShim(ops, f.Addr)
 		if !valid {
 			panic(fmt.Sprintf("unclassified instructionless function 0x%x: %v", f.Addr, ops))
 		}
@@ -198,4 +195,55 @@ func reemit(image []byte, source, out string, recordUnsupported bool) {
 		status = "RELIFT_WITH_UNSUPPORTED"
 	}
 	fmt.Printf("%s functions=%d instructions=%d unsupported_references=%d output=%s\n", status, len(funcs), count, unsupported, target)
+}
+
+// validSavedShim accepts only complete flag-neutral bridge stubs.
+func validSavedShim(ops []string, addr uint64) bool {
+	if len(ops) < 4 || len(ops) > 7 || ops[len(ops)-1] != "b    _recomp_call_shim" {
+		return false
+	}
+	var symbol string
+	switch {
+	case strings.HasPrefix(ops[0], "adrp x0, _shim_") && strings.HasSuffix(ops[0], "@PAGE"):
+		symbol = strings.TrimSuffix(strings.TrimPrefix(ops[0], "adrp x0, "), "@PAGE")
+		if ops[1] != "add  x0, x0, "+symbol+"@PAGEOFF" {
+			return false
+		}
+	case strings.HasPrefix(ops[0], "adrp x0, _shim_") || strings.HasPrefix(ops[0], "adrp x0, :pg_hi21:_shim_"):
+		symbol = strings.TrimPrefix(strings.TrimPrefix(ops[0], "adrp x0, "), ":pg_hi21:")
+		if ops[1] != "add  x0, x0, :lo12:"+symbol && ops[1] != "add  x0, x0, #:lo12:"+symbol {
+			return false
+		}
+	default:
+		return false
+	}
+	if !regexp.MustCompile(`^_shim_[A-Za-z0-9_]+$`).MatchString(symbol) {
+		return false
+	}
+	first := regexp.MustCompile(`^movz x1, #0x([0-9a-f]{1,4})$`).FindStringSubmatch(ops[2])
+	if first == nil {
+		return false
+	}
+	value, err := strconv.ParseUint(first[1], 16, 16)
+	if err != nil {
+		return false
+	}
+	previousShift := uint64(0)
+	for _, op := range ops[3 : len(ops)-1] {
+		m := regexp.MustCompile(`^movk x1, #0x([0-9a-f]{1,4}), lsl #(16|32|48)$`).FindStringSubmatch(op)
+		if m == nil {
+			return false
+		}
+		chunk, err := strconv.ParseUint(m[1], 16, 16)
+		if err != nil {
+			return false
+		}
+		shift, err := strconv.ParseUint(m[2], 10, 8)
+		if err != nil || shift <= previousShift {
+			return false
+		}
+		value |= chunk << shift
+		previousShift = shift
+	}
+	return value == addr
 }
