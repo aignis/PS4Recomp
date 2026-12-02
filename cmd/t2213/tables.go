@@ -30,7 +30,7 @@ func restoreJumpTables(raw []byte, functions map[uint64]*disasm.Function) ([]sav
 	var rows []savedTable
 	flush := func() error {
 		text := strings.Join(segment, "\n")
-		if !strings.Contains(text, "_outside_0x") && !strings.Contains(text, "_not_local_0x") {
+		if !strings.Contains(text, "_outside_0x") && !strings.Contains(text, "_not_local_0x") && !strings.Contains(text, "cbz x16, L_fn_") {
 			return nil
 		}
 		fn := functions[owner]
@@ -86,7 +86,7 @@ func restoreJumpTables(raw []byte, functions map[uint64]*disasm.Function) ([]sav
 				}
 				compared = false
 			}
-			if strings.HasPrefix(line, "eor x16, x16, ") {
+			if line == "eor x16, x16, x0" {
 				if !have {
 					return fmt.Errorf("missing target constant")
 				}
