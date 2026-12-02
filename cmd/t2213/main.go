@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -69,7 +70,15 @@ func reemit(image []byte, source, out string, recordUnsupported bool) {
 	blockRE := regexp.MustCompile(`^L_fn_0x[0-9a-f]+_loc_0x([0-9a-f]+):$`)
 	instRE := regexp.MustCompile(`^    // 0x([0-9a-f]+): `)
 	refRE := regexp.MustCompile(`_fn_0x([0-9a-f]+)`)
-	scanner := bufio.NewScanner(file)
+	raw, err := os.ReadFile(source)
+	must(err)
+	hook := regexp.MustCompile(`(?m)^    // PF BEGIN\n    stp x29, x30, \[sp, #-16\]!\n    bl pf_bridge\n    \.word [0-9]+, 0\n    \.quad [0-9]+\n    ldp x29, x30, \[sp\], #16\n    // PF END\n`)
+	raw = hook.ReplaceAll(raw, nil)
+	if bytes.Contains(raw, []byte("pf_bridge")) || bytes.Contains(raw, []byte("PF BEGIN")) {
+		panic("uncertified profiler hook")
+	}
+	raw = regexp.MustCompile(`(?m)^\.pushsection \.me1.cpuabi[^\n]*\n\.asciz "ME1CPU2:[^"\n]+"\n\.popsection\n`).ReplaceAll(raw, nil)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	count := 0
 	savedBodies := map[uint64][]string{}
 	for scanner.Scan() {
