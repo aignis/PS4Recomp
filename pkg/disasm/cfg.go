@@ -21,6 +21,8 @@ type Instruction struct {
 	// conservative default.
 	CarryDead    bool
 	OverflowDead bool
+	// ParityDead is false unless PF is proved unobservable on every successor.
+	ParityDead bool
 }
 
 // BasicBlock represents a straight-line sequence of instructions.
