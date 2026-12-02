@@ -623,13 +623,13 @@ func TestArm64LifterBasic(t *testing.T) {
 			name:     "fldz",
 			bytes:    []byte{0xd9, 0xee}, // fldz
 			pc:       0x1000,
-			expected: []string{"fmov d28, xzr", "bl _recomp_guest_context_v1", "str  w17, [x16, #0x2e0]"},
+			expected: []string{"fmov d28, xzr", "bl _recomp_guest_context_v2", "str  w17, [x16, #0x2e0]"},
 		},
 		{
 			name:     "fld1",
 			bytes:    []byte{0xd9, 0xe8}, // fld1
 			pc:       0x1000,
-			expected: []string{"fmov d28, #1.0", "bl _recomp_guest_context_v1"},
+			expected: []string{"fmov d28, #1.0", "bl _recomp_guest_context_v2"},
 		},
 		{
 			name:     "fstp st(0)",

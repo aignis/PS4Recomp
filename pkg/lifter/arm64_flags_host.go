@@ -3,9 +3,9 @@ package lifter
 // Host-owned GuestContext prefix from PS4Recomp 90b3df8. Never read FS:[0x70].
 func (l *Arm64Lifter) hostContext(reg string) []string {
 	if reg == "x16" {
-		return []string{"    str x30, [sp, #-16]!", "    bl _recomp_guest_context_v1", "    ldr x30, [sp], #16"}
+		return []string{"    str x30, [sp, #-16]!", "    bl _recomp_guest_context_v2", "    ldr x30, [sp], #16"}
 	}
-	return []string{"    stp x16, x30, [sp, #-16]!", "    bl _recomp_guest_context_v1", "    mov " + reg + ", x16", "    ldp x16, x30, [sp], #16"}
+	return []string{"    stp x16, x30, [sp, #-16]!", "    bl _recomp_guest_context_v2", "    mov " + reg + ", x16", "    ldp x16, x30, [sp], #16"}
 }
 
 // x4/x5/x6 are scratch; callers retain original operand XOR in w5 for AF.
