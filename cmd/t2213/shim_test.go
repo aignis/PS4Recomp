@@ -103,4 +103,3 @@ func TestProfilerResidual(t *testing.T) {
 		}
 	}
 }
-

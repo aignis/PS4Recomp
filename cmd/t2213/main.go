@@ -30,6 +30,11 @@ func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err
 func main() {
 	args := os.Args[1:]
 	recordUnsupported := false
+	metadataOnly := false
+	if len(args) > 0 && args[0] == "--metadata-only" {
+		metadataOnly = true
+		args = args[1:]
+	}
 	if len(args) > 0 && args[0] == "--record-unsupported" {
 		recordUnsupported = true
 		args = args[1:]
@@ -54,10 +59,10 @@ func main() {
 		if st.IsDir() {
 			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
 		}
-		reemit(image, source, out, recordUnsupported)
+		reemit(image, source, out, recordUnsupported, metadataOnly)
 	}
 }
-func reemit(image []byte, source, out string, recordUnsupported bool) {
+func reemit(image []byte, source, out string, recordUnsupported, metadataOnly bool) {
 	file, err := os.Open(source)
 	must(err)
 	defer file.Close()
@@ -124,6 +129,16 @@ func reemit(image []byte, source, out string, recordUnsupported bool) {
 		}
 	}
 	must(scanner.Err())
+	tables, err := restoreJumpTables(raw, functions)
+	must(err)
+	must(os.MkdirAll(out, 0755))
+	metadata, err := json.MarshalIndent(tables, "", "  ")
+	must(err)
+	must(os.WriteFile(filepath.Join(out, "jump-tables.json"), metadata, 0644))
+	if metadataOnly {
+		fmt.Printf("METADATA_PASS source=%s functions=%d tables=%d\n", source, len(funcs), len(tables))
+		return
+	}
 	// Successor boundaries and instructions originate in the existing emitted CFG.
 	// Only proven-dead PF emission is removed; other flag annotations stay conservative.
 	for _, fn := range functions {
@@ -186,7 +201,7 @@ func reemit(image []byte, source, out string, recordUnsupported bool) {
 	if p != target {
 		must(os.Rename(p, target))
 	}
-	report := map[string]interface{}{"source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
+	report := map[string]interface{}{"jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "relift.json"), encoded, 0644))
