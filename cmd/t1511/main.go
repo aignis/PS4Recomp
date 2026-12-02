@@ -42,6 +42,9 @@ func main() {
 			b.Insts[i].OverflowDead = false
 		}
 	}
+	if os.Getenv("ME1_DEAD_FLAGS_PILOT") == "1" {
+		must(disasm.ApplyDeadFlagsPilot(fn))
+	}
 	d.Functions[entry] = fn
 	b, e := json.MarshalIndent(fn, "", "  ")
 	must(e)
