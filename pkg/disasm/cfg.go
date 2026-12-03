@@ -25,6 +25,7 @@ type Instruction struct {
 	ParityDead bool
 	// AuxiliaryDead requires a proof that no continuation observes AF.
 	AuxiliaryDead bool
+	callKills     uint8 // opt-in pilot; zero preserves the CALL barrier
 }
 
 // BasicBlock represents a straight-line sequence of instructions.

@@ -309,6 +309,12 @@ func analyzeCarryOverflowLiveness(fn *Function, isFunc func(uint64) bool) {
 				reads, kills := carryOverflowEffect(in.Inst)
 				pr, pk := parityEffect(in.Inst)
 				ar, ak := auxiliaryEffect(in.Inst)
+				if in.Inst.Op == x86asm.CALL {
+					pr &^= in.callKills
+					ar &^= in.callKills
+					pk |= in.callKills & flagPF
+					ak |= in.callKills & flagAF
+				}
 				reads |= ar
 				kills |= ak
 				reads |= pr
