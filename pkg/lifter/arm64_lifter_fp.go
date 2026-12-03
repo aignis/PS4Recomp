@@ -77,62 +77,91 @@ func (l *Arm64Lifter) fpCompareFlags(nextPC ...uint64) []string {
 }
 
 // A deliberately small proof, additional to the shared CFG liveness solver.
-// Do not traverse branches, calls, memory, FP operations, or unknown operations:
+// Traverse only direct branches that do not read PF/AF; reject calls, memory,
+// FP operations and unknown operations:
 // they may fault or observe flags before a nominal killing instruction retires.
 // Bound traversal independently of function size. No new liveness annotations.
 func fpCompareOverwrite(fn *disasm.Function, pc uint64) (pf, af bool) {
 	if fn == nil {
 		return
 	}
-	for steps := 0; steps < 16; steps++ {
-		var in *disasm.Instruction
-		if b := fn.Blocks[pc]; b != nil && len(b.Insts) > 0 && b.Insts[0].Address == pc {
-			in = &b.Insts[0]
-		} else {
-			for _, b := range fn.Blocks {
-				if pc < b.StartAddr || pc >= b.EndAddr {
-					continue
-				}
-				for i := range b.Insts {
-					if b.Insts[i].Address == pc {
-						in = &b.Insts[i]
+	prove := func(aux bool) bool {
+		budget := 64
+		var walk func(uint64) bool
+		walk = func(pc uint64) bool {
+			budget--
+			if budget < 0 {
+				return false
+			} // cycles and large graphs fail closed
+			var in *disasm.Instruction
+			if b := fn.Blocks[pc]; b != nil && len(b.Insts) > 0 && b.Insts[0].Address == pc {
+				in = &b.Insts[0]
+			} else {
+				for _, b := range fn.Blocks {
+					if pc < b.StartAddr || pc >= b.EndAddr {
+						continue
+					}
+					for i := range b.Insts {
+						if b.Insts[i].Address == pc {
+							in = &b.Insts[i]
+							break
+						}
+					}
+					if in != nil {
 						break
 					}
 				}
-				if in != nil {
-					break
+			}
+			if in == nil || in.Inst.Len <= 0 {
+				return false
+			}
+			inst := in.Inst
+			if inst.MemBytes != 0 {
+				return false
+			}
+			for _, a := range inst.Args {
+				if _, ok := a.(x86asm.Mem); ok {
+					return false
+				}
+				if r, ok := a.(x86asm.Reg); ok && !(r >= x86asm.AL && r <= x86asm.R15) {
+					return false
 				}
 			}
-		}
-		if in == nil || in.Inst.Len <= 0 {
-			return
-		}
-		inst := in.Inst
-		if inst.MemBytes != 0 {
-			return
-		}
-		for _, a := range inst.Args {
-			if _, ok := a.(x86asm.Mem); ok {
-				return
+			for _, p := range inst.Prefix {
+				if p != 0 && (byte(p) < 0x40 || byte(p) > 0x4f) {
+					return false
+				}
 			}
-		}
-		for _, p := range inst.Prefix {
-			if p != 0 && (byte(p) < 0x40 || byte(p) > 0x4f) {
-				return
+			next := pc + uint64(inst.Len)
+			switch inst.Op {
+			case x86asm.ADD, x86asm.SUB, x86asm.CMP, x86asm.NEG, x86asm.INC, x86asm.DEC:
+				return true
+			case x86asm.AND, x86asm.OR, x86asm.XOR, x86asm.TEST:
+				if !aux {
+					return true
+				}
+			case x86asm.MOV, x86asm.NOP:
+			case x86asm.JA, x86asm.JAE, x86asm.JB, x86asm.JBE, x86asm.JE, x86asm.JNE,
+				x86asm.JG, x86asm.JGE, x86asm.JL, x86asm.JLE, x86asm.JO, x86asm.JNO, x86asm.JS, x86asm.JNS:
+				rel, ok := inst.Args[0].(x86asm.Rel)
+				if !ok {
+					return false
+				}
+				return walk(next) && walk(uint64(int64(next)+int64(rel)))
+			case x86asm.JMP:
+				rel, ok := inst.Args[0].(x86asm.Rel)
+				if !ok {
+					return false
+				}
+				return walk(uint64(int64(next) + int64(rel)))
+			default:
+				return false
 			}
+			return walk(next)
 		}
-		switch inst.Op {
-		case x86asm.ADD, x86asm.SUB, x86asm.CMP, x86asm.NEG, x86asm.INC, x86asm.DEC:
-			return true, true
-		case x86asm.AND, x86asm.OR, x86asm.XOR, x86asm.TEST:
-			pf = true // AF is undefined, never a proof of overwrite.
-		case x86asm.MOV, x86asm.NOP:
-		default:
-			return
-		}
-		pc += uint64(inst.Len)
+		return walk(pc)
 	}
-	return
+	return prove(false), prove(true)
 }
 
 // liftFpCmp handles UCOMISS, UCOMISD, COMISS, COMISD, VUCOMISS, VUCOMISD, VCOMISS, and VCOMISD.
