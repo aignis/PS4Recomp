@@ -3,6 +3,7 @@ package lifter
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"golang.org/x/arch/x86/x86asm"
 	"os"
 	"ps4-recomp/pkg/disasm"
@@ -36,7 +37,7 @@ func TestFpDeadContract(t *testing.T) {
 		tail   string
 		pf, af bool
 	}{
-		{"83c101", true, true}, {"85c99f83c101", true, false},
+		{"83c101", true, true}, {"740383c10183c101", true, true}, {"740383c1018b0783c101", false, false}, {"74fe83c101", false, false}, {"7a0383c10183c101", false, false}, {"85c99f83c101", true, false},
 		{"0f9ac083c101", false, false}, {"9f83c101", false, false},
 		{"9c5a83c101", false, false}, {"8b0783c101", false, false},
 		{"010783c101", false, false}, {"0f2ec183c101", false, false},
@@ -73,7 +74,7 @@ func TestFpDeadBank(t *testing.T) {
 	}
 	var rows []map[string]interface{}
 	for _, producer := range []string{"0f2ec1", "0f2fc1", "660f2ec1", "660f2fc1", "c5f82ec1", "c5f82fc1", "c5f92ec1", "c5f92fc1", "0f2e07", "0f2f07", "660f2e07", "660f2f07", "c5f82e07", "c5f82f07", "c5f92e07", "c5f92f07"} {
-		for _, tail := range []string{"83c101", "85c99f83c101", "0f9ac083c101", "9f83c101", "9c5e83c101", "0f4ad883c101", "0f4bd883c101", "8b0783c101", "010783c101"} {
+		for _, tail := range []string{"83c101", "85c99f83c101", "0f9ac083c101", "9f83c101", "9c5e83c101", "0f4ad883c101", "0f4bd883c101", "8b0783c101", "010783c101", "740383c10183c101", "740383c1018b0783c101"} {
 			raw := producer + tail + "9c5a"
 			fn := fpFixture(t, raw+"c3")
 			row := map[string]interface{}{"hex": raw, "double": strings.HasPrefix(producer, "66") || strings.HasPrefix(producer, "c5f9"), "name": producer + "-" + tail}
@@ -86,11 +87,14 @@ func TestFpDeadBank(t *testing.T) {
 						in.ParityDead = false
 						in.AuxiliaryDead = false
 					}
+					l.ResetFlags()
+					lines = append(lines, fmt.Sprintf("L_fn_0x1000_loc_0x%x:", pc))
 					code, e := l.LiftInstructionToBuf(in, pc+uint64(in.Inst.Len), fn, nil)
 					if e != nil {
 						t.Fatal(e)
 					}
 					lines = append(lines, code...)
+					lines = append(lines, l.EndBlock(in)...)
 				}
 				row[mode] = strings.Join(lines, "\n") + "\n"
 			}
