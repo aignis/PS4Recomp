@@ -49,11 +49,87 @@ func (l *Arm64Lifter) liftFpAlu(inst disasm.Instruction, nextPC uint64, armOp st
 // into the lifter's x86 model of (U)COMIS/FCOMI flags: Z = ZF, C = !CF (carrySub), V = OF = 0, N = 0
 // (lt 0000, eq 0110, gt 0010, unordered 0101). AXFLAG gives Z = ZF and C = !CF and clears N and
 // V; PF is stored separately from the captured unordered result.
-func (l *Arm64Lifter) fpCompareFlags() []string {
+// The context must be valid writable host storage, as required by the existing
+// lowering. Keep the getter even when both stores die. Async observation at
+// intermediate guest PCs is outside the liveness contract; synchronous faults
+// are guarded by a local, non-faulting register-only overwrite witness.
+func (l *Arm64Lifter) fpCompareFlags(nextPC uint64) []string {
 	l.cpol = carrySub
-	code := []string{"    cset w2, vs", "    axflag"}
+	pf, af := fpCompareOverwrite(l.currentFn, nextPC)
+	pf = pf && l.parityDead
+	af = af && l.auxiliaryDead
+	var code []string
+	if !pf {
+		code = append(code, "    cset w2, vs")
+	}
+	code = append(code, "    axflag")
 	code = append(code, l.hostContext("x6")...)
-	return append(code, "    strb w2, [x6, #0x9c]", "    strb wzr, [x6, #0x9d]")
+	if !pf {
+		code = append(code, "    strb w2, [x6, #0x9c]")
+	}
+	if !af {
+		code = append(code, "    strb wzr, [x6, #0x9d]")
+	}
+	return code
+}
+
+// A deliberately small proof, additional to the shared CFG liveness solver.
+// Do not traverse branches, calls, memory, FP operations, or unknown operations:
+// they may fault or observe flags before a nominal killing instruction retires.
+// Bound traversal independently of function size. No new liveness annotations.
+func fpCompareOverwrite(fn *disasm.Function, pc uint64) (pf, af bool) {
+	if fn == nil {
+		return
+	}
+	for steps := 0; steps < 16; steps++ {
+		var in *disasm.Instruction
+		if b := fn.Blocks[pc]; b != nil && len(b.Insts) > 0 && b.Insts[0].Address == pc {
+			in = &b.Insts[0]
+		} else {
+			for _, b := range fn.Blocks {
+				if pc < b.StartAddr || pc >= b.EndAddr {
+					continue
+				}
+				for i := range b.Insts {
+					if b.Insts[i].Address == pc {
+						in = &b.Insts[i]
+						break
+					}
+				}
+				if in != nil {
+					break
+				}
+			}
+		}
+		if in == nil || in.Inst.Len <= 0 {
+			return
+		}
+		inst := in.Inst
+		if inst.MemBytes != 0 {
+			return
+		}
+		for _, a := range inst.Args {
+			if _, ok := a.(x86asm.Mem); ok {
+				return
+			}
+		}
+		for _, p := range inst.Prefix {
+			if p != 0 && (byte(p) < 0x40 || byte(p) > 0x4f) {
+				return
+			}
+		}
+		switch inst.Op {
+		case x86asm.ADD, x86asm.SUB, x86asm.CMP, x86asm.NEG, x86asm.INC, x86asm.DEC:
+			return true, true
+		case x86asm.AND, x86asm.OR, x86asm.XOR, x86asm.TEST:
+			pf = true // AF is undefined, never a proof of overwrite.
+		case x86asm.MOV, x86asm.NOP:
+		default:
+			return
+		}
+		pc += uint64(inst.Len)
+	}
+	return
 }
 
 // liftFpCmp handles UCOMISS, UCOMISD, COMISS, COMISD, VUCOMISS, VUCOMISD, VCOMISS, and VCOMISD.
@@ -80,7 +156,7 @@ func (l *Arm64Lifter) liftFpCmp(inst disasm.Instruction, nextPC uint64, isDouble
 				srcElem = srcLowD
 			}
 			lines = append(lines, fmt.Sprintf("    fcmp %s, %s", dstElem, srcElem))
-			lines = append(lines, l.fpCompareFlags()...)
+			lines = append(lines, l.fpCompareFlags(nextPC)...)
 			return lines, nil
 		}
 	} else if mem, okMem := src.(x86asm.Mem); okMem {
@@ -92,7 +168,7 @@ func (l *Arm64Lifter) liftFpCmp(inst disasm.Instruction, nextPC uint64, isDouble
 			lines = append(lines, "    ldr s16, [x28, x16]")
 			lines = append(lines, fmt.Sprintf("    fcmp %s, s16", dstElem))
 		}
-		lines = append(lines, l.fpCompareFlags()...)
+		lines = append(lines, l.fpCompareFlags(nextPC)...)
 		return lines, nil
 	}
 
