@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,21 +29,28 @@ func must(err error) {
 }
 func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err); return v }
 
+type options struct {
+	tso, recordUnsupported, metadataOnly bool
+}
+
+func parseOptions(args []string) (options, []string, error) {
+	var o options
+	fs := flag.NewFlagSet("me1-cpu-check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&o.tso, "tso", true, "order ordinary guest memory; LOCK and implicit atomics are always preserved")
+	fs.BoolVar(&o.recordUnsupported, "record-unsupported", false, "record unsupported instructions")
+	fs.BoolVar(&o.metadataOnly, "metadata-only", false, "restore metadata without emitting code")
+	err := fs.Parse(args)
+	return o, fs.Args(), err
+}
+
 func main() {
-	args := os.Args[1:]
-	recordUnsupported := false
-	metadataOnly := false
-	if len(args) > 0 && args[0] == "--metadata-only" {
-		metadataOnly = true
-		args = args[1:]
-	}
-	if len(args) > 0 && args[0] == "--record-unsupported" {
-		recordUnsupported = true
-		args = args[1:]
-	}
+	o, args, err := parseOptions(os.Args[1:])
+	must(err)
 	if len(args) != 3 {
-		panic("usage: me1-cpu-check [--record-unsupported] guest_image.bin source.s-or-dir output-dir")
+		panic("usage: me1-cpu-check [-tso=true|false] [--metadata-only] [--record-unsupported] guest_image.bin source.s-or-dir output-dir")
 	}
+
 	image, err := os.ReadFile(args[0])
 	must(err)
 	st, err := os.Stat(args[1])
@@ -59,10 +68,10 @@ func main() {
 		if st.IsDir() {
 			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
 		}
-		reemit(image, source, out, recordUnsupported, metadataOnly)
+		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso)
 	}
 }
-func reemit(image []byte, source, out string, recordUnsupported, metadataOnly bool) {
+func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso bool) {
 	file, err := os.Open(source)
 	must(err)
 	defer file.Close()
@@ -145,6 +154,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly bo
 		disasm.AnalyzeParityLiveness(fn, func(pc uint64) bool { return known[pc] })
 	}
 	l := lifter.NewArm64Lifter(known)
+	l.SetTSO(tso)
 	d := &disasm.Disassembler{Functions: functions}
 	e := emitter.NewAsmEmitter(&elfloader.LoadedELF{}, d, l)
 	e.Funcs = funcs
@@ -201,7 +211,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly bo
 	if p != target {
 		must(os.Rename(p, target))
 	}
-	report := map[string]interface{}{"jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
+	report := map[string]interface{}{"tso": tso, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "relift.json"), encoded, 0644))
