@@ -53,9 +53,12 @@ func (l *Arm64Lifter) liftFpAlu(inst disasm.Instruction, nextPC uint64, armOp st
 // lowering. Keep the getter even when both stores die. Async observation at
 // intermediate guest PCs is outside the liveness contract; synchronous faults
 // are guarded by a local, non-faulting register-only overwrite witness.
-func (l *Arm64Lifter) fpCompareFlags(nextPC uint64) []string {
+func (l *Arm64Lifter) fpCompareFlags(nextPC ...uint64) []string {
 	l.cpol = carrySub
-	pf, af := fpCompareOverwrite(l.currentFn, nextPC)
+	pf, af := false, false
+	if len(nextPC) == 1 {
+		pf, af = fpCompareOverwrite(l.currentFn, nextPC[0])
+	}
 	pf = pf && l.parityDead
 	af = af && l.auxiliaryDead
 	var code []string
