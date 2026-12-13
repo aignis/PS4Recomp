@@ -202,6 +202,8 @@ type Arm64Lifter struct {
 	noTSO bool
 	// inlineHostCtx inlines Switch TLS host-context lookup in hostContext() (F2b.1, default off).
 	inlineHostCtx bool
+	// ymmMaskScratch uses per-function YMM register mask for v16-v31 scratch allocation (F2b.2, default off).
+	ymmMaskScratch bool
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
@@ -434,9 +436,10 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 		return nil
 	}
 	return &Arm64Lifter{
-		knownFuncs:    l.knownFuncs,
-		noTSO:         l.noTSO,
-		inlineHostCtx: l.inlineHostCtx,
+		knownFuncs:     l.knownFuncs,
+		noTSO:          l.noTSO,
+		inlineHostCtx:  l.inlineHostCtx,
+		ymmMaskScratch: l.ymmMaskScratch,
 	}
 }
 
@@ -826,7 +829,15 @@ func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint6
 		l.cpol = carrySub
 	}
 	if err == nil {
-		lines = fixUpperHalves(inst.Inst, lines, start, fn != nil && fn.UsesYmm)
+		var ymmMask uint32
+		if l.ymmMaskScratch && fn != nil && fn.UsesYmm {
+			if fn.YmmMask != 0 {
+				ymmMask = uint32(fn.YmmMask) << 16
+			} else {
+				ymmMask = 0xffff0000
+			}
+		}
+		lines = fixUpperHalves(inst.Inst, lines, start, fn != nil && fn.UsesYmm, ymmMask, l.ymmMaskScratch)
 		if !l.noTSO {
 			lines = l.applyTSO(inst, lines, start)
 		}
@@ -958,7 +969,10 @@ func vecArg0IsSource(op x86asm.Op) bool {
 //     half of its XMM destination (VEX.128 zeroes it). In functions without YMM instructions no
 //     upper half is live (YMM registers are caller-saved), so the scratch use is harmless.
 //     Restoring also makes legacy SSE instructions keep their destination's upper half.
-func fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool) []string {
+func fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool, ymmMask uint32, useMask bool) []string {
+	if useMask {
+		ymmFn = ymmMask != 0
+	}
 	body := lines[start:]
 	var opnd, scratch uint32
 	for _, ln := range body {
@@ -1000,6 +1014,9 @@ func fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool) []s
 	// 1. Rename scratch registers that collide with an operand's upper half (whether or not
 	// the lowering refers to that upper half), then resolve the placeholders.
 	reserved := opnd | legit
+	if useMask {
+		reserved |= ymmMask
+	}
 	rename := map[int]int{}
 	free := ^(reserved | scratch) & 0xffff0000
 	for n := 16; n < 32; n++ {
@@ -1041,6 +1058,9 @@ func fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool) []s
 		}
 	}
 	spill := (scratch | opnd) &^ legit
+	if useMask {
+		spill &= ymmMask
+	}
 	if spill == 0 {
 		return lines
 	}

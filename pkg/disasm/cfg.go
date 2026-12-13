@@ -47,6 +47,8 @@ type Function struct {
 	// inside the function (they are caller-saved), so only then must the lifter keep the upper
 	// halves it uses as scratch registers.
 	UsesYmm bool
+	// YmmMask: conservative bitmask (bits 0..15) of Y0..Y15 named by any instruction in fn.
+	YmmMask uint16
 }
 
 // CapHitInfo records diagnostic information about a function decode that hit safety caps.
@@ -654,7 +656,8 @@ func (d *Disassembler) disasmLinearFunction(entryAddr uint64, size uint64) (*Fun
 		}
 	}
 
-	fn.UsesYmm = usesYmm(fn)
+	fn.YmmMask = ymmMask(fn)
+	fn.UsesYmm = fn.YmmMask != 0
 	d.analyzeBlockFlagLiveness(fn)
 	if !d.SkipFlagLiveness {
 		analyzeCarryOverflowLiveness(fn, d.isTailCallTarget)
@@ -1181,7 +1184,8 @@ func (d *Disassembler) disasmBranchFollowing(entryAddr uint64) (*Function, []uin
 	}
 	fn.EndAddr = maxEnd
 
-	fn.UsesYmm = usesYmm(fn)
+	fn.YmmMask = ymmMask(fn)
+	fn.UsesYmm = fn.YmmMask != 0
 	d.analyzeBlockFlagLiveness(fn)
 	if !d.SkipFlagLiveness {
 		analyzeCarryOverflowLiveness(fn, d.isTailCallTarget)
@@ -1286,8 +1290,9 @@ func isJcc(op x86asm.Op) bool {
 	}
 }
 
-// usesYmm reports whether an instruction of fn names a YMM register.
-func usesYmm(fn *Function) bool {
+// ymmMask reports the bitmask (bits 0..15) of Y0..Y15 registers named in fn.
+func ymmMask(fn *Function) uint16 {
+	var mask uint16
 	for _, b := range fn.Blocks {
 		for _, in := range b.Insts {
 			for _, a := range in.Inst.Args {
@@ -1295,10 +1300,15 @@ func usesYmm(fn *Function) bool {
 					break
 				}
 				if r, ok := a.(x86asm.Reg); ok && r >= x86asm.Y0 && r <= x86asm.Y15 {
-					return true
+					mask |= 1 << uint(r-x86asm.Y0)
 				}
 			}
 		}
 	}
-	return false
+	return mask
+}
+
+// usesYmm reports whether an instruction of fn names a YMM register.
+func usesYmm(fn *Function) bool {
+	return ymmMask(fn) != 0
 }

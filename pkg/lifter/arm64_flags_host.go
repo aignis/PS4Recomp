@@ -10,6 +10,16 @@ func (l *Arm64Lifter) InlineHostCtx() bool {
 	return l != nil && l.inlineHostCtx
 }
 
+// SetYmmMaskScratch enables or disables per-function YMM mask scratch allocation (F2b.2).
+func (l *Arm64Lifter) SetYmmMaskScratch(on bool) {
+	l.ymmMaskScratch = on
+}
+
+// YmmMaskScratch reports whether per-function YMM mask scratch allocation is enabled.
+func (l *Arm64Lifter) YmmMaskScratch() bool {
+	return l != nil && l.ymmMaskScratch
+}
+
 // Host-owned GuestContext prefix from PS4Recomp 90b3df8. Never read FS:[0x70].
 func (l *Arm64Lifter) hostContext(reg string) []string {
 	if l != nil && l.inlineHostCtx {
