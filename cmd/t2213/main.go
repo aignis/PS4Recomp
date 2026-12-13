@@ -30,7 +30,7 @@ func must(err error) {
 func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err); return v }
 
 type options struct {
-	tso, recordUnsupported, metadataOnly bool
+	tso, inlineHostCtx, recordUnsupported, metadataOnly bool
 }
 
 func parseOptions(args []string) (options, []string, error) {
@@ -38,6 +38,7 @@ func parseOptions(args []string) (options, []string, error) {
 	fs := flag.NewFlagSet("me1-cpu-check", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&o.tso, "tso", true, "order ordinary guest memory; LOCK and implicit atomics are always preserved")
+	fs.BoolVar(&o.inlineHostCtx, "inline-host-ctx", false, "inline Switch TLS host-context lookup without bl/stack spill (F2b.1)")
 	fs.BoolVar(&o.recordUnsupported, "record-unsupported", false, "record unsupported instructions")
 	fs.BoolVar(&o.metadataOnly, "metadata-only", false, "restore metadata without emitting code")
 	err := fs.Parse(args)
@@ -68,10 +69,10 @@ func main() {
 		if st.IsDir() {
 			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
 		}
-		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso)
+		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx)
 	}
 }
-func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso bool) {
+func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx bool) {
 	file, err := os.Open(source)
 	must(err)
 	defer file.Close()
@@ -155,6 +156,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	}
 	l := lifter.NewArm64Lifter(known)
 	l.SetTSO(tso)
+	l.SetInlineHostCtx(inlineHostCtx)
 	d := &disasm.Disassembler{Functions: functions}
 	e := emitter.NewAsmEmitter(&elfloader.LoadedELF{}, d, l)
 	e.Funcs = funcs
@@ -211,7 +213,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	if p != target {
 		must(os.Rename(p, target))
 	}
-	report := map[string]interface{}{"tso": tso, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
+	report := map[string]interface{}{"tso": tso, "inline_host_ctx": inlineHostCtx, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "relift.json"), encoded, 0644))

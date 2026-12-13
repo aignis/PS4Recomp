@@ -193,12 +193,15 @@ type Arm64Lifter struct {
 	auxiliaryDead bool
 	knownFuncs    map[uint64]bool
 	currentFn     *disasm.Function
-	unsuppCounter uint64
-	labelCounter  uint64
+	unsuppCounter  uint64
+	labelCounter   uint64
+	hostCtxCounter uint64
 	// cpol is how ARM C holds x86 CF at the current point of the block being lifted.
 	cpol carryPol
 	// noTSO turns off acquire/release for non-stack guest memory (see arm64_lifter_tso.go).
 	noTSO bool
+	// inlineHostCtx inlines Switch TLS host-context lookup in hostContext() (F2b.1, default off).
+	inlineHostCtx bool
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
@@ -431,8 +434,9 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 		return nil
 	}
 	return &Arm64Lifter{
-		knownFuncs: l.knownFuncs,
-		noTSO:      l.noTSO,
+		knownFuncs:    l.knownFuncs,
+		noTSO:         l.noTSO,
+		inlineHostCtx: l.inlineHostCtx,
 	}
 }
 

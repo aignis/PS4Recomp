@@ -1,7 +1,34 @@
 package lifter
 
+// SetInlineHostCtx enables or disables inline Switch TLS host-context lookup (F2b.1).
+func (l *Arm64Lifter) SetInlineHostCtx(on bool) {
+	l.inlineHostCtx = on
+}
+
+// InlineHostCtx reports whether inline Switch TLS host-context lookup is enabled.
+func (l *Arm64Lifter) InlineHostCtx() bool {
+	return l != nil && l.inlineHostCtx
+}
+
 // Host-owned GuestContext prefix from PS4Recomp 90b3df8. Never read FS:[0x70].
 func (l *Arm64Lifter) hostContext(reg string) []string {
+	if l != nil && l.inlineHostCtx {
+		l.hostCtxCounter++
+		lbl := "L_hostctx_ok_" + uitoa(l.hostCtxCounter)
+		return []string{
+			"    mrs " + reg + ", tpidrro_el0",
+			"    ldr " + reg + ", [" + reg + ", #504]",
+			"    add " + reg + ", " + reg + ", #:tprel_hi12:lift_host_active_context_v2",
+			"    add " + reg + ", " + reg + ", #:tprel_lo12_nc:lift_host_active_context_v2",
+			"    ldr " + reg + ", [" + reg + "]",
+			"    cbnz " + reg + ", " + lbl,
+			"    mrs " + reg + ", tpidrro_el0",
+			"    ldr " + reg + ", [" + reg + ", #504]",
+			"    add " + reg + ", " + reg + ", #:tprel_hi12:lift_host_main_context_v2",
+			"    add " + reg + ", " + reg + ", #:tprel_lo12_nc:lift_host_main_context_v2",
+			lbl + ":",
+		}
+	}
 	if reg == "x16" {
 		return []string{"    str x30, [sp, #-16]!", "    bl _recomp_guest_context_v2", "    ldr x30, [sp], #16"}
 	}
