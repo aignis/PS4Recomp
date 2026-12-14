@@ -30,7 +30,7 @@ func must(err error) {
 func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err); return v }
 
 type options struct {
-	tso, inlineHostCtx, ymmMaskScratch, recordUnsupported, metadataOnly bool
+	tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, recordUnsupported, metadataOnly bool
 }
 
 func parseOptions(args []string) (options, []string, error) {
@@ -40,6 +40,7 @@ func parseOptions(args []string) (options, []string, error) {
 	fs.BoolVar(&o.tso, "tso", true, "order ordinary guest memory; LOCK and implicit atomics are always preserved")
 	fs.BoolVar(&o.inlineHostCtx, "inline-host-ctx", false, "inline Switch TLS host-context lookup without bl/stack spill (F2b.1)")
 	fs.BoolVar(&o.ymmMaskScratch, "ymm-mask-scratch", false, "use per-function YMM register mask to pick free v16..v31 scratch without stack spill (F2b.2)")
+	fs.BoolVar(&o.eflagsCallDead, "eflags-call-dead", false, "kill dead EFLAGS across CALL/RET/tail-call except live-in functions and enable CarryDead/SkipFlags")
 	fs.BoolVar(&o.recordUnsupported, "record-unsupported", false, "record unsupported instructions")
 	fs.BoolVar(&o.metadataOnly, "metadata-only", false, "restore metadata without emitting code")
 	err := fs.Parse(args)
@@ -70,10 +71,10 @@ func main() {
 		if st.IsDir() {
 			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
 		}
-		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx, o.ymmMaskScratch)
+		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx, o.ymmMaskScratch, o.eflagsCallDead)
 	}
 }
-func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx, ymmMaskScratch bool) {
+func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead bool) {
 	file, err := os.Open(source)
 	must(err)
 	defer file.Close()
@@ -153,13 +154,19 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	}
 	// Successor boundaries and instructions originate in the existing emitted CFG.
 	// Only proven-dead PF emission is removed; other flag annotations stay conservative.
-	for _, fn := range functions {
-		disasm.AnalyzeParityLiveness(fn, func(pc uint64) bool { return known[pc] })
+	liveInProtected := 0
+	if eflagsCallDead {
+		liveInProtected = disasm.AnalyzeCallEflagsLiveness(functions, func(pc uint64) bool { return known[pc] })
+	} else {
+		for _, fn := range functions {
+			disasm.AnalyzeParityLiveness(fn, func(pc uint64) bool { return known[pc] })
+		}
 	}
 	l := lifter.NewArm64Lifter(known)
 	l.SetTSO(tso)
 	l.SetInlineHostCtx(inlineHostCtx)
 	l.SetYmmMaskScratch(ymmMaskScratch)
+	l.SetEflagsCallDead(eflagsCallDead)
 	d := &disasm.Disassembler{Functions: functions}
 	e := emitter.NewAsmEmitter(&elfloader.LoadedELF{}, d, l)
 	e.Funcs = funcs
@@ -216,7 +223,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	if p != target {
 		must(os.Rename(p, target))
 	}
-	report := map[string]interface{}{"tso": tso, "inline_host_ctx": inlineHostCtx, "ymm_mask_scratch": ymmMaskScratch, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
+	report := map[string]interface{}{"tso": tso, "inline_host_ctx": inlineHostCtx, "ymm_mask_scratch": ymmMaskScratch, "eflags_call_dead": eflagsCallDead, "live_in_protected": liveInProtected, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "relift.json"), encoded, 0644))

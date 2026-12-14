@@ -51,9 +51,22 @@ func (l *Arm64Lifter) liftFpAlu(inst disasm.Instruction, nextPC uint64, armOp st
 // V; PF is stored separately from the captured unordered result.
 func (l *Arm64Lifter) fpCompareFlags() []string {
 	l.cpol = carrySub
-	code := []string{"    cset w2, vs", "    axflag"}
+	if l.eflagsCallDead && l.parityDead && l.auxiliaryDead {
+		return []string{"    axflag"}
+	}
+	var code []string
+	if !l.eflagsCallDead || !l.parityDead {
+		code = append(code, "    cset w2, vs")
+	}
+	code = append(code, "    axflag")
 	code = append(code, l.hostContext("x6")...)
-	return append(code, "    strb w2, [x6, #0x9c]", "    strb wzr, [x6, #0x9d]")
+	if !l.eflagsCallDead || !l.parityDead {
+		code = append(code, "    strb w2, [x6, #0x9c]")
+	}
+	if !l.eflagsCallDead || !l.auxiliaryDead {
+		code = append(code, "    strb wzr, [x6, #0x9d]")
+	}
+	return code
 }
 
 // liftFpCmp handles UCOMISS, UCOMISD, COMISS, COMISD, VUCOMISS, VUCOMISD, VCOMISS, and VCOMISD.

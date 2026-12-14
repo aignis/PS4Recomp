@@ -21,6 +21,7 @@ const (
 	flagOF
 	flagPF
 	flagAF
+	flagZSF
 )
 
 // carryOverflowEffect returns the CF/OF bits an instruction reads (before writing) and the bits
@@ -321,4 +322,147 @@ func analyzeCarryOverflowLiveness(fn *Function, isFunc func(uint64) bool) {
 			}
 		}
 	}
+}
+
+func zsfEffect(inst x86asm.Inst, killCall bool) (reads, kills uint8) {
+	if inst.Op == x86asm.CALL {
+		if killCall {
+			return 0, flagZSF
+		}
+		return flagZSF, 0
+	}
+	if definesAllFlags(inst) {
+		kills = flagZSF
+	}
+	switch inst.Op {
+	case x86asm.JE, x86asm.JNE, x86asm.JS, x86asm.JNS,
+		x86asm.JL, x86asm.JGE, x86asm.JLE, x86asm.JG,
+		x86asm.SETE, x86asm.SETNE, x86asm.SETS, x86asm.SETNS,
+		x86asm.SETL, x86asm.SETGE, x86asm.SETLE, x86asm.SETG,
+		x86asm.CMOVE, x86asm.CMOVNE, x86asm.CMOVS, x86asm.CMOVNS,
+		x86asm.CMOVL, x86asm.CMOVGE, x86asm.CMOVLE, x86asm.CMOVG,
+		x86asm.FCMOVE, x86asm.FCMOVNE,
+		x86asm.LAHF, x86asm.PUSHF, x86asm.PUSHFD, x86asm.PUSHFQ:
+		reads = flagZSF
+	default:
+		if _, _, known := knownCarryOverflowEffect(inst); !known {
+			reads = flagZSF
+		}
+	}
+	return reads, kills
+}
+
+// AnalyzeCallEflagsLiveness is the opt-in inter-procedural EFLAGS liveness pass:
+// CALL, RET, and tail-calls kill CF/OF/PF/AF/ZF/SF except for flags proven live-in
+// at a callee or live-out at a caller. It also sets SkipFlags when all flags are dead.
+func AnalyzeCallEflagsLiveness(functions map[uint64]*Function, isFunc func(uint64) bool) int {
+	type blockInfo struct {
+		succs   []uint64
+		unknown bool
+		in      uint8
+	}
+	type fnState struct {
+		fn    *Function
+		infos map[uint64]*blockInfo
+	}
+	var states []*fnState
+	liveIn := make(map[uint64]uint8, len(functions))
+	liveOut := make(map[uint64]uint8, len(functions))
+	for _, fn := range functions {
+		if fn == nil || len(fn.BlockOrder) == 0 {
+			continue
+		}
+		infos := make(map[uint64]*blockInfo, len(fn.Blocks))
+		for addr, b := range fn.Blocks {
+			s, u := blockSuccessors(fn, b, isFunc)
+			infos[addr] = &blockInfo{succs: s, unknown: u}
+		}
+		states = append(states, &fnState{fn: fn, infos: infos})
+	}
+	all := flagCF | flagOF | flagPF | flagAF | flagZSF
+	for iterChanged := true; iterChanged; {
+		iterChanged = false
+		for _, st := range states {
+			fn := st.fn
+			infos := st.infos
+			for changed := true; changed; {
+				changed = false
+				for i := len(fn.BlockOrder) - 1; i >= 0; i-- {
+					addr := fn.BlockOrder[i]
+					b, bi := fn.Blocks[addr], infos[addr]
+					if b == nil || bi == nil {
+						continue
+					}
+					var live uint8
+					if bi.unknown {
+						live = all
+					} else if len(bi.succs) == 0 && len(b.Insts) > 0 {
+						last := b.Insts[len(b.Insts)-1]
+						switch last.Inst.Op {
+						case x86asm.RET, x86asm.LRET:
+							live |= liveOut[fn.EntryAddr]
+						case x86asm.JMP:
+							live |= liveOut[fn.EntryAddr]
+							if rel, ok := last.Inst.Args[0].(x86asm.Rel); ok {
+								target := uint64(int64(last.Address+uint64(last.Inst.Len)) + int64(rel))
+								if callee := functions[target]; callee != nil && len(callee.BlockOrder) > 0 {
+									live |= liveIn[target]
+								}
+							}
+						}
+					}
+					for _, s := range bi.succs {
+						if si := infos[s]; si != nil {
+							live |= si.in
+						}
+					}
+					for k := len(b.Insts) - 1; k >= 0; k-- {
+						in := &b.Insts[k]
+						in.CarryDead = live&flagCF == 0
+						in.OverflowDead = live&flagOF == 0
+						in.ParityDead = live&flagPF == 0
+						in.AuxiliaryDead = live&flagAF == 0
+						in.SkipFlags = definesAllFlags(in.Inst) && live == 0
+						reads, kills := carryOverflowEffect(in.Inst)
+						pr, pk := parityEffectWithCallKill(in.Inst, true)
+						ar, ak := auxiliaryEffectWithCallKill(in.Inst, true)
+						zr, zk := zsfEffect(in.Inst, true)
+						reads |= ar | pr | zr
+						kills |= ak | pk | zk
+						if in.Inst.Op == x86asm.CALL {
+							if rel, ok := in.Inst.Args[0].(x86asm.Rel); ok {
+								target := uint64(int64(in.Address+uint64(in.Inst.Len)) + int64(rel))
+								if callee := functions[target]; callee != nil && len(callee.BlockOrder) > 0 {
+									if live != 0 && (liveOut[target]&live) != live {
+										liveOut[target] |= live
+										iterChanged = true
+									}
+									if ci := liveIn[target]; ci != 0 {
+										reads |= ci
+										kills &^= ci
+									}
+								}
+							}
+						}
+						live = (live &^ kills) | reads
+					}
+					if live != bi.in {
+						bi.in = live
+						changed = true
+					}
+				}
+			}
+			if ei := infos[fn.EntryAddr]; ei != nil && ei.in != liveIn[fn.EntryAddr] {
+				liveIn[fn.EntryAddr] = ei.in
+				iterChanged = true
+			}
+		}
+	}
+	protected := 0
+	for _, v := range liveIn {
+		if v != 0 {
+			protected++
+		}
+	}
+	return protected
 }

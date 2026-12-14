@@ -20,6 +20,11 @@ func (l *Arm64Lifter) YmmMaskScratch() bool {
 	return l != nil && l.ymmMaskScratch
 }
 
+// SetEflagsCallDead enables or disables EFLAGS dead-across-call lifter optimizations.
+func (l *Arm64Lifter) SetEflagsCallDead(on bool) {
+	l.eflagsCallDead = on
+}
+
 // Host-owned GuestContext prefix from PS4Recomp 90b3df8. Never read FS:[0x70].
 func (l *Arm64Lifter) hostContext(reg string) []string {
 	if l != nil && l.inlineHostCtx {

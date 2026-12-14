@@ -404,7 +404,7 @@ func (l *Arm64Lifter) liftArith(inst disasm.Instruction, nextPC uint64, lines []
 		x86asm.AND: "and", x86asm.TEST: "and", x86asm.OR: "orr", x86asm.XOR: "eor"}[op]
 	logical := !isAddSub
 
-	if flags && isAddSub {
+	if flags && isAddSub && (!l.eflagsCallDead || !l.auxiliaryDead) {
 		bw := "w" + b[1:]
 		if imm, ok := src.(x86asm.Imm); ok {
 			lines = append(lines, loadImm32("w6", uint32(imm))...)

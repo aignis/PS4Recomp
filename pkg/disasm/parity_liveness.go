@@ -6,10 +6,19 @@ import "golang.org/x/arch/x86/x86asm"
 // CF/OF classification. Unknown instructions and calls keep parity observable.
 // Undefined PF is conservatively preserved rather than used as a killer.
 func parityEffect(inst x86asm.Inst) (reads, kills uint8) {
+	return parityEffectWithCallKill(inst, false)
+}
+
+func parityEffectWithCallKill(inst x86asm.Inst, killCall bool) (reads, kills uint8) {
 	switch inst.Op {
+	case x86asm.CALL:
+		if killCall {
+			return 0, flagPF
+		}
+		return flagPF, 0
 	case x86asm.JP, x86asm.JNP, x86asm.SETP, x86asm.SETNP,
 		x86asm.CMOVP, x86asm.CMOVNP, x86asm.FCMOVU, x86asm.FCMOVNU,
-		x86asm.LAHF, x86asm.PUSHF, x86asm.PUSHFD, x86asm.PUSHFQ, x86asm.CALL:
+		x86asm.LAHF, x86asm.PUSHF, x86asm.PUSHFD, x86asm.PUSHFQ:
 		return flagPF, 0
 	case x86asm.ADD, x86asm.ADC, x86asm.SUB, x86asm.SBB, x86asm.CMP,
 		x86asm.TEST, x86asm.AND, x86asm.OR, x86asm.XOR, x86asm.NEG,

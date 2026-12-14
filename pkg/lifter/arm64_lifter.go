@@ -204,6 +204,8 @@ type Arm64Lifter struct {
 	inlineHostCtx bool
 	// ymmMaskScratch uses per-function YMM register mask for v16-v31 scratch allocation (F2b.2, default off).
 	ymmMaskScratch bool
+	// eflagsCallDead enables dead-flag optimizations in fpCompareFlags and ALU auxiliary scratch (default off).
+	eflagsCallDead bool
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
@@ -440,6 +442,7 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 		noTSO:          l.noTSO,
 		inlineHostCtx:  l.inlineHostCtx,
 		ymmMaskScratch: l.ymmMaskScratch,
+		eflagsCallDead: l.eflagsCallDead,
 	}
 }
 
@@ -1355,7 +1358,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 
 	case x86asm.CALL:
-		lines = append(lines, l.normalizeCarry()...)
+		if !inst.CarryDead {
+			lines = append(lines, l.normalizeCarry()...)
+		}
 		if rel, ok := args[0].(x86asm.Rel); ok {
 			target := uint64(int64(nextPC) + int64(rel))
 			lines = append(lines, "    sub x26, x26, #8")
@@ -1392,7 +1397,9 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 		return lines, nil
 
 	case x86asm.RET:
-		lines = append(lines, l.normalizeCarry()...)
+		if !inst.CarryDead {
+			lines = append(lines, l.normalizeCarry()...)
+		}
 		lines = append(lines, "    ldr x16, [x28, x26]")
 		lines = append(lines, "    add x26, x26, #8")
 		lines = append(lines, "    ldr x30, [sp], #16")
