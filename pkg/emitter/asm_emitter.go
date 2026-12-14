@@ -83,6 +83,7 @@ type AsmEmitter struct {
 	HLE          *HLEReport
 	knownFuncSet map[uint64]bool
 	bb60fps      bool
+	foldEaX16    bool
 	// unresolved describes every import slot (PLT stub and GOT slot address) that no host
 	// shim and no loaded module satisfies. Each one is bound to shim_unresolved_stub.
 	unresolved map[uint64]unresolvedImport
@@ -511,14 +512,23 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 			w.WriteString(":\n")
 			l.ResetFlags()
 
+			var blockLines []string
+			emitLine := func(line string) {
+				if e.foldEaX16 {
+					blockLines = append(blockLines, line)
+					return
+				}
+				w.WriteString(line)
+				w.WriteByte('\n')
+			}
+
 			var lastInst disasm.Instruction
 			for _, inst := range block.Insts {
 				if e.bb60fps {
 					inst = bloodbornePatchInst(inst)
 					if custom, ok := bloodborneDynamicDeltaLines(inst.Address); ok {
 						for _, line := range custom {
-							w.WriteString(line)
-							w.WriteByte('\n')
+							emitLine(line)
 						}
 						lastInst = inst
 						continue
@@ -528,20 +538,22 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 				nextPC := inst.Address + uint64(inst.Inst.Len)
 				lines, err := l.LiftInstructionToBuf(inst, nextPC, fn, linesBuf[:0])
 				if err != nil {
-					fmt.Fprintf(w, "    // 0x%x: %s [UNSUPPORTED: %v]\n    brk #0\n", inst.Address, inst.Inst.String(), err)
+					if e.foldEaX16 {
+						emitLine(fmt.Sprintf("    // 0x%x: %s [UNSUPPORTED: %v]\n    brk #0", inst.Address, inst.Inst.String(), err))
+					} else {
+						fmt.Fprintf(w, "    // 0x%x: %s [UNSUPPORTED: %v]\n    brk #0\n", inst.Address, inst.Inst.String(), err)
+					}
 				} else {
 					linesBuf = lines
 					for _, line := range lines {
-						w.WriteString(line)
-						w.WriteByte('\n')
+						emitLine(line)
 					}
 				}
 			}
 			// A block that falls through hands the next one CF in the block-boundary sense.
 			if n := len(block.Insts); n > 0 {
 				for _, line := range l.EndBlock(lastInst) {
-					w.WriteString(line)
-					w.WriteByte('\n')
+					emitLine(line)
 				}
 				// The next emitted block is not always the fall-through successor
 				// (overlapping instruction streams): branch to it then.
@@ -554,6 +566,11 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 					}
 				}
 				for _, line := range l.FallThrough(fn, lastInst, next, hasNext) {
+					emitLine(line)
+				}
+			}
+			if e.foldEaX16 {
+				for _, line := range foldEaX16Block(blockLines) {
 					w.WriteString(line)
 					w.WriteByte('\n')
 				}
