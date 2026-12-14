@@ -82,8 +82,9 @@ type AsmEmitter struct {
 	Funcs        []disasm.ReachableFunc
 	HLE          *HLEReport
 	knownFuncSet map[uint64]bool
-	bb60fps      bool
-	foldEaX16    bool
+	bb60fps          bool
+	foldEaX16        bool
+	coalesceX26Stack bool
 	// unresolved describes every import slot (PLT stub and GOT slot address) that no host
 	// shim and no loaded module satisfies. Each one is bound to shim_unresolved_stub.
 	unresolved map[uint64]unresolvedImport
@@ -513,8 +514,9 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 			l.ResetFlags()
 
 			var blockLines []string
+			bufferBlock := e.foldEaX16 || e.coalesceX26Stack
 			emitLine := func(line string) {
-				if e.foldEaX16 {
+				if bufferBlock {
 					blockLines = append(blockLines, line)
 					return
 				}
@@ -538,7 +540,7 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 				nextPC := inst.Address + uint64(inst.Inst.Len)
 				lines, err := l.LiftInstructionToBuf(inst, nextPC, fn, linesBuf[:0])
 				if err != nil {
-					if e.foldEaX16 {
+					if bufferBlock {
 						emitLine(fmt.Sprintf("    // 0x%x: %s [UNSUPPORTED: %v]\n    brk #0", inst.Address, inst.Inst.String(), err))
 					} else {
 						fmt.Fprintf(w, "    // 0x%x: %s [UNSUPPORTED: %v]\n    brk #0\n", inst.Address, inst.Inst.String(), err)
@@ -569,8 +571,14 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 					emitLine(line)
 				}
 			}
-			if e.foldEaX16 {
-				for _, line := range foldEaX16Block(blockLines) {
+			if bufferBlock {
+				if e.foldEaX16 {
+					blockLines = foldEaX16Block(blockLines)
+				}
+				if e.coalesceX26Stack {
+					blockLines = coalesceX26StackBlock(blockLines)
+				}
+				for _, line := range blockLines {
 					w.WriteString(line)
 					w.WriteByte('\n')
 				}

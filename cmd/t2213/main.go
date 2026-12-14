@@ -30,7 +30,7 @@ func must(err error) {
 func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err); return v }
 
 type options struct {
-	tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, recordUnsupported, metadataOnly bool
+	tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, coalesceX26Stack, recordUnsupported, metadataOnly bool
 }
 
 func parseOptions(args []string) (options, []string, error) {
@@ -42,6 +42,7 @@ func parseOptions(args []string) (options, []string, error) {
 	fs.BoolVar(&o.ymmMaskScratch, "ymm-mask-scratch", false, "use per-function YMM register mask to pick free v16..v31 scratch without stack spill (F2b.2)")
 	fs.BoolVar(&o.eflagsCallDead, "eflags-call-dead", false, "kill dead EFLAGS across CALL/RET/tail-call except live-in functions and enable CarryDead/SkipFlags")
 	fs.BoolVar(&o.foldEaX16, "fold-ea-x16", false, "fold intrablock x16 effective-address patterns")
+	fs.BoolVar(&o.coalesceX26Stack, "coalesce-x26-stack", false, "coalesce consecutive intrablock x26 guest-stack PUSH/POP streaks")
 	fs.BoolVar(&o.recordUnsupported, "record-unsupported", false, "record unsupported instructions")
 	fs.BoolVar(&o.metadataOnly, "metadata-only", false, "restore metadata without emitting code")
 	err := fs.Parse(args)
@@ -72,10 +73,10 @@ func main() {
 		if st.IsDir() {
 			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
 		}
-		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx, o.ymmMaskScratch, o.eflagsCallDead, o.foldEaX16)
+		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx, o.ymmMaskScratch, o.eflagsCallDead, o.foldEaX16, o.coalesceX26Stack)
 	}
 }
-func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16 bool) {
+func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, coalesceX26Stack bool) {
 	file, err := os.Open(source)
 	must(err)
 	defer file.Close()
@@ -171,6 +172,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	d := &disasm.Disassembler{Functions: functions}
 	e := emitter.NewAsmEmitter(&elfloader.LoadedELF{}, d, l)
 	e.SetFoldEaX16(foldEaX16)
+	e.SetCoalesceX26Stack(coalesceX26Stack)
 	e.Funcs = funcs
 	e.ChunkSize = len(funcs)
 	e.Workers = 1
@@ -225,7 +227,7 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	if p != target {
 		must(os.Rename(p, target))
 	}
-	report := map[string]interface{}{"tso": tso, "inline_host_ctx": inlineHostCtx, "ymm_mask_scratch": ymmMaskScratch, "eflags_call_dead": eflagsCallDead, "fold_ea_x16": foldEaX16, "live_in_protected": liveInProtected, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
+	report := map[string]interface{}{"tso": tso, "inline_host_ctx": inlineHostCtx, "ymm_mask_scratch": ymmMaskScratch, "eflags_call_dead": eflagsCallDead, "fold_ea_x16": foldEaX16, "coalesce_x26_stack": coalesceX26Stack, "live_in_protected": liveInProtected, "jump_tables": tables, "source": source, "functions": len(funcs), "flag_neutral_saved_shims": stubCount, "instructions": count, "unsupported_references": unsupported, "output": target, "PF_liveness": "conservative fixed-point", "CF_OF_AF_conservative": true, "CFG": "saved instruction/block boundaries; not rediscovered"}
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "relift.json"), encoded, 0644))
