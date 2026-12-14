@@ -85,6 +85,7 @@ type AsmEmitter struct {
 	bb60fps          bool
 	foldEaX16        bool
 	coalesceX26Stack bool
+	ymmHiLiveness    bool
 	// unresolved describes every import slot (PLT stub and GOT slot address) that no host
 	// shim and no loaded module satisfies. Each one is bound to shim_unresolved_stub.
 	unresolved map[uint64]unresolvedImport
@@ -500,21 +501,23 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 		w.WriteString(hexAddr)
 		w.WriteString(":\n    str x30, [sp, #-16]!\n")
 
+		var fnBlocks []asmBlock
 		for bi, blockAddr := range fn.BlockOrder {
 			block := fn.Blocks[blockAddr]
 			if block == nil {
 				continue
 			}
 
-			w.WriteString("\nL_fn_0x")
-			w.WriteString(hexAddr)
-			w.WriteString("_loc_0x")
-			w.Write(strconv.AppendUint(num[:0], blockAddr, 16))
-			w.WriteString(":\n")
+			blockLabel := "L_fn_0x" + hexAddr + "_loc_0x" + string(strconv.AppendUint(num[:0], blockAddr, 16))
+			if !e.ymmHiLiveness {
+				w.WriteByte('\n')
+				w.WriteString(blockLabel)
+				w.WriteString(":\n")
+			}
 			l.ResetFlags()
 
 			var blockLines []string
-			bufferBlock := e.foldEaX16 || e.coalesceX26Stack
+			bufferBlock := e.foldEaX16 || e.coalesceX26Stack || e.ymmHiLiveness
 			emitLine := func(line string) {
 				if bufferBlock {
 					blockLines = append(blockLines, line)
@@ -578,7 +581,36 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 				if e.coalesceX26Stack {
 					blockLines = coalesceX26StackBlock(blockLines)
 				}
-				for _, line := range blockLines {
+				if e.ymmHiLiveness {
+					fnBlocks = append(fnBlocks, asmBlock{label: blockLabel, lines: blockLines})
+				} else {
+					for _, line := range blockLines {
+						w.WriteString(line)
+						w.WriteByte('\n')
+					}
+				}
+			}
+		}
+		if e.ymmHiLiveness && len(fnBlocks) > 0 {
+			opts := ymmHiOpts{
+				retLiveMask: fn.YmmMask & 0x00ff,
+				calleeLiveIn: func(sym string) uint16 {
+					if strings.HasPrefix(sym, "_fn_0x") && d != nil && d.Functions != nil {
+						if targetAddr, err := strconv.ParseUint(sym[6:], 16, 64); err == nil {
+							if targetFn := d.Functions[targetAddr]; targetFn != nil {
+								return targetFn.YmmMask & 0x00ff
+							}
+						}
+					}
+					return 0x00ff
+				},
+			}
+			optBlocks, _ := optimizeYmmHiFunc(fnBlocks, opts)
+			for _, blk := range optBlocks {
+				w.WriteByte('\n')
+				w.WriteString(blk.label)
+				w.WriteString(":\n")
+				for _, line := range blk.lines {
 					w.WriteString(line)
 					w.WriteByte('\n')
 				}

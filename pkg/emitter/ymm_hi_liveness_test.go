@@ -1,0 +1,196 @@
+package emitter
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestYmmHiLivenessDeadInBB(t *testing.T) {
+	in := []asmBlock{
+		{
+			label: "L_fn_0x1_loc_0x1",
+			lines: []string{
+				"    movi v16.16b, #0",
+				"    movi v24.16b, #0",
+				"    ldr q16, [x28, #0x10]",
+				"    ret",
+			},
+		},
+	}
+	got, stats := optimizeYmmHiFunc(in, ymmHiOpts{retLiveMask: 0})
+	want := []asmBlock{
+		{
+			label: "L_fn_0x1_loc_0x1",
+			lines: []string{
+				"    ldr q16, [x28, #0x10]",
+				"    ret",
+			},
+		},
+	}
+	if !reflect.DeepEqual(got, want) || stats.removedMovi != 2 {
+		t.Fatalf("got=%+v stats=%+v want=%+v", got, stats, want)
+	}
+}
+
+func TestYmmHiLivenessMultiBlockCFG(t *testing.T) {
+	in := []asmBlock{
+		{
+			label: "L_fn_0x2_loc_0x1",
+			lines: []string{
+				"    movi v17.16b, #0",
+				"    movi v18.16b, #0",
+				"    cbz x0, L_fn_0x2_loc_0x3",
+			},
+		},
+		{
+			label: "L_fn_0x2_loc_0x2",
+			lines: []string{
+				"    fadd v17.4s, v0.4s, v1.4s",
+				"    b L_fn_0x2_loc_0x4",
+			},
+		},
+		{
+			label: "L_fn_0x2_loc_0x3",
+			lines: []string{
+				"    ldr q17, [x28, #0x20]",
+				"    fadd v0.4s, v18.4s, v0.4s",
+			},
+		},
+		{
+			label: "L_fn_0x2_loc_0x4",
+			lines: []string{
+				"    ret",
+			},
+		},
+	}
+	got, stats := optimizeYmmHiFunc(in, ymmHiOpts{retLiveMask: 0})
+	// v17 is overwritten in both loc_0x2 and loc_0x3 -> dead in loc_0x1.
+	// v18 is read in loc_0x3 -> live in loc_0x1.
+	wantLoc1 := []string{
+		"    movi v18.16b, #0",
+		"    cbz x0, L_fn_0x2_loc_0x3",
+	}
+	if !reflect.DeepEqual(got[0].lines, wantLoc1) || stats.removedMovi != 1 {
+		t.Fatalf("loc_0x1 got=%v stats=%+v want=%v", got[0].lines, stats, wantLoc1)
+	}
+}
+
+func TestYmmHiLivenessTailJumpAndCalls(t *testing.T) {
+	in := []asmBlock{
+		{
+			label: "L_fn_0x3_loc_0x1",
+			lines: []string{
+				"    movi v16.16b, #0",
+				"    movi v24.16b, #0",
+				"    bl _fn_0x99",
+				"    movi v17.16b, #0",
+				"    movi v25.16b, #0",
+				"    blr x16",
+				"    movi v18.16b, #0",
+				"    movi v26.16b, #0",
+				"    b _fn_0xaa",
+			},
+		},
+	}
+	opts := ymmHiOpts{
+		calleeLiveIn: func(sym string) uint16 {
+			if sym == "_fn_0x99" {
+				return 0 // callee does not use YMM0..7
+			}
+			return 0x00ff
+		},
+	}
+	got, stats := optimizeYmmHiFunc(in, opts)
+	// bl _fn_0x99 has live-in 0 -> v16 and v24 both dead.
+	// blr x16 keeps v16..v23 live, kills v24..v31 -> v17 live, v25 dead.
+	// b _fn_0xaa keeps v16..v23 live, kills v24..v31 -> v18 live, v26 dead.
+	want := []string{
+		"    bl _fn_0x99",
+		"    movi v17.16b, #0",
+		"    blr x16",
+		"    movi v18.16b, #0",
+		"    b _fn_0xaa",
+	}
+	if !reflect.DeepEqual(got[0].lines, want) || stats.removedMovi != 4 {
+		t.Fatalf("got=%v stats=%+v want=%v", got[0].lines, stats, want)
+	}
+}
+
+func TestYmmHiLivenessSwitchBrPreservesAll(t *testing.T) {
+	// T4831: switch via br (and b _recomp_indirect_jump) must keep v16..v31 (0xFFFF) live,
+	// so movi v24.16b, #0 before br is NOT eliminated.
+	in := []asmBlock{
+		{
+			label: "L_fn_0x4_loc_0x1",
+			lines: []string{
+				"    movi v24.16b, #0",
+				"    br x16",
+			},
+		},
+		{
+			label: "L_fn_0x4_loc_0x2",
+			lines: []string{
+				"    fadd v0.4s, v24.4s, v1.4s",
+				"    ret",
+			},
+		},
+		{
+			label: "L_fn_0x4_loc_0x3",
+			lines: []string{
+				"    movi v25.16b, #0",
+				"    b _recomp_indirect_jump",
+			},
+		},
+	}
+	got, stats := optimizeYmmHiFunc(in, ymmHiOpts{retLiveMask: 0})
+	if !reflect.DeepEqual(got, in) || stats.removedMovi != 0 {
+		t.Fatalf("expected br and _recomp_indirect_jump to preserve v24/v25: got=%+v stats=%+v", got, stats)
+	}
+}
+
+func TestYmmHiLivenessFmovPeephole(t *testing.T) {
+	in := []asmBlock{
+		{
+			label: "L_fn_0x5_loc_0x1",
+			lines: []string{
+				"    fmov d28, x16",
+				"    mov v28.d[1], xzr",
+				"    fmov d0, x2",
+				"    mov   v1.d[1], xzr",
+				"    fmov d3, x4",
+				"    add x0, x0, #1",
+				"    mov v3.d[1], xzr",
+				"    ret",
+			},
+		},
+	}
+	got, stats := optimizeYmmHiFunc(in, ymmHiOpts{retLiveMask: 0})
+	want := []asmBlock{
+		{
+			label: "L_fn_0x5_loc_0x1",
+			lines: []string{
+				"    fmov d28, x16",
+				"    fmov d0, x2",
+				"    mov   v1.d[1], xzr",
+				"    fmov d3, x4",
+				"    add x0, x0, #1",
+				"    mov v3.d[1], xzr",
+				"    ret",
+			},
+		},
+	}
+	if !reflect.DeepEqual(got, want) || stats.removedFmov != 1 {
+		t.Fatalf("got=%+v stats=%+v want=%+v", got, stats, want)
+	}
+}
+
+func TestYmmHiLivenessFlagDefaultOff(t *testing.T) {
+	e := &AsmEmitter{}
+	if e.ymmHiLiveness {
+		t.Fatalf("expected ymmHiLiveness default false")
+	}
+	e.SetYmmHiLiveness(true)
+	if !e.ymmHiLiveness {
+		t.Fatalf("expected ymmHiLiveness true after SetYmmHiLiveness(true)")
+	}
+}
