@@ -405,12 +405,9 @@ func transferYmmHi(raw string, liveAfter uint16, opts ymmHiOpts) (uint16, bool) 
 	case "blr":
 		return 0x00ff, false
 	case "bl":
-		if len(fields) >= 2 && opts.calleeLiveIn != nil {
-			return opts.calleeLiveIn(fields[1]) & 0x00ff, false
-		}
 		return 0x00ff, false
 	case "ret":
-		return opts.retLiveMask & 0x00ff, false
+		return 0x00ff, false
 	}
 
 	// Fast path: if no high SIMD register (16..31) is mentioned, nothing changes.

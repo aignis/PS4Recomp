@@ -101,18 +101,36 @@ func TestYmmHiLivenessTailJumpAndCalls(t *testing.T) {
 		},
 	}
 	got, stats := optimizeYmmHiFunc(in, opts)
-	// bl _fn_0x99 has live-in 0 -> v16 and v24 both dead.
-	// blr x16 keeps v16..v23 live, kills v24..v31 -> v17 live, v25 dead.
-	// b _fn_0xaa keeps v16..v23 live, kills v24..v31 -> v18 live, v26 dead.
+	// T4832: bl, blr, b _fn_* and ret always keep v16..v23 live (0x00FF) and kill v24..v31.
 	want := []string{
+		"    movi v16.16b, #0",
 		"    bl _fn_0x99",
 		"    movi v17.16b, #0",
 		"    blr x16",
 		"    movi v18.16b, #0",
 		"    b _fn_0xaa",
 	}
-	if !reflect.DeepEqual(got[0].lines, want) || stats.removedMovi != 4 {
+	if !reflect.DeepEqual(got[0].lines, want) || stats.removedMovi != 3 {
 		t.Fatalf("got=%v stats=%+v want=%v", got[0].lines, stats, want)
+	}
+
+	retIn := []asmBlock{
+		{
+			label: "L_fn_0x4_loc_0x1",
+			lines: []string{
+				"    movi v19.16b, #0",
+				"    movi v27.16b, #0",
+				"    ret",
+			},
+		},
+	}
+	retGot, retStats := optimizeYmmHiFunc(retIn, ymmHiOpts{retLiveMask: 0})
+	retWant := []string{
+		"    movi v19.16b, #0",
+		"    ret",
+	}
+	if !reflect.DeepEqual(retGot[0].lines, retWant) || retStats.removedMovi != 1 {
+		t.Fatalf("ret got=%v stats=%+v want=%v", retGot[0].lines, retStats, retWant)
 	}
 }
 
