@@ -503,7 +503,9 @@ func (l *Arm64Lifter) liftAvxScalarAlu(inst disasm.Instruction, nextPC uint64, a
 	}
 
 	// 2. Copy lanes 1..3 from src1 into dst
-	lines = append(lines, fmt.Sprintf("    mov %s.16b, %s.16b", dLowV, s1LowV))
+	if !l.noNoopMov || dLowV != s1LowV {
+		lines = append(lines, fmt.Sprintf("    mov %s.16b, %s.16b", dLowV, s1LowV))
+	}
 
 	// 3. Insert computed scalar into lane 0 of dst
 	if isDouble {

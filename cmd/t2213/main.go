@@ -30,7 +30,7 @@ func must(err error) {
 func address(s string) uint64 { v, err := strconv.ParseUint(s, 16, 64); must(err); return v }
 
 type options struct {
-	tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, coalesceX26Stack, ymmHiLiveness, recordUnsupported, metadataOnly bool
+	tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, coalesceX26Stack, ymmHiLiveness, simdMovmsk, noNoopMov, ldrKillsHi, memOperandScratch, recordUnsupported, metadataOnly bool
 }
 
 func parseOptions(args []string) (options, []string, error) {
@@ -44,6 +44,10 @@ func parseOptions(args []string) (options, []string, error) {
 	fs.BoolVar(&o.foldEaX16, "fold-ea-x16", false, "fold intrablock x16 effective-address patterns")
 	fs.BoolVar(&o.coalesceX26Stack, "coalesce-x26-stack", false, "coalesce consecutive intrablock x26 guest-stack PUSH/POP streaks")
 	fs.BoolVar(&o.ymmHiLiveness, "ymm-hi-liveness", false, "eliminate dead movi v16..v31.16b, #0 via intra-function backward liveness and fmov+mov.d[1] peephole")
+	fs.BoolVar(&o.simdMovmsk, "simd-movmsk", false, "use NEON bit-pack lowering for MOVMSKPS/VMOVMSKPS")
+	fs.BoolVar(&o.noNoopMov, "no-noop-mov", false, "skip redundant mov vD.16b, vD.16b in liftAvxScalarAlu")
+	fs.BoolVar(&o.ldrKillsHi, "ldr-kills-hi", false, "treat ldr dN/sN as zeroing vN[127:64] in ymm-hi-liveness")
+	fs.BoolVar(&o.memOperandScratch, "mem-operand-scratch", false, "use a free scratch register instead of spilling q30 on memory operands in fixUpperHalves")
 	fs.BoolVar(&o.recordUnsupported, "record-unsupported", false, "record unsupported instructions")
 	fs.BoolVar(&o.metadataOnly, "metadata-only", false, "restore metadata without emitting code")
 	err := fs.Parse(args)
@@ -74,10 +78,10 @@ func main() {
 		if st.IsDir() {
 			out = filepath.Join(out, strings.TrimSuffix(filepath.Base(source), ".s"))
 		}
-		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx, o.ymmMaskScratch, o.eflagsCallDead, o.foldEaX16, o.coalesceX26Stack, o.ymmHiLiveness)
+		reemit(image, source, out, o.recordUnsupported, o.metadataOnly, o.tso, o.inlineHostCtx, o.ymmMaskScratch, o.eflagsCallDead, o.foldEaX16, o.coalesceX26Stack, o.ymmHiLiveness, o.simdMovmsk, o.noNoopMov, o.ldrKillsHi, o.memOperandScratch)
 	}
 }
-func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, coalesceX26Stack, ymmHiLiveness bool) {
+func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, tso, inlineHostCtx, ymmMaskScratch, eflagsCallDead, foldEaX16, coalesceX26Stack, ymmHiLiveness, simdMovmsk, noNoopMov, ldrKillsHi, memOperandScratch bool) {
 	file, err := os.Open(source)
 	must(err)
 	defer file.Close()
@@ -170,11 +174,15 @@ func reemit(image []byte, source, out string, recordUnsupported, metadataOnly, t
 	l.SetInlineHostCtx(inlineHostCtx)
 	l.SetYmmMaskScratch(ymmMaskScratch)
 	l.SetEflagsCallDead(eflagsCallDead)
+	l.SetSimdMovmsk(simdMovmsk)
+	l.SetNoNoopMov(noNoopMov)
+	l.SetMemOperandScratch(memOperandScratch)
 	d := &disasm.Disassembler{Functions: functions}
 	e := emitter.NewAsmEmitter(&elfloader.LoadedELF{}, d, l)
 	e.SetFoldEaX16(foldEaX16)
 	e.SetCoalesceX26Stack(coalesceX26Stack)
 	e.SetYmmHiLiveness(ymmHiLiveness)
+	e.SetLdrKillsHi(ldrKillsHi)
 	e.Funcs = funcs
 	e.ChunkSize = len(funcs)
 	e.Workers = 1

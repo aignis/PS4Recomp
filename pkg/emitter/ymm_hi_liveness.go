@@ -11,6 +11,11 @@ func (e *AsmEmitter) SetYmmHiLiveness(on bool) {
 	e.ymmHiLiveness = on
 }
 
+// SetLdrKillsHi enables or disables treating ldr dN/sN as zeroing vN[127:64] in ymm-hi-liveness.
+func (e *AsmEmitter) SetLdrKillsHi(on bool) {
+	e.ldrKillsHi = on
+}
+
 type asmBlock struct {
 	label string
 	lines []string
@@ -18,6 +23,7 @@ type asmBlock struct {
 
 type ymmHiOpts struct {
 	retLiveMask  uint16
+	ldrKillsHi   bool
 	calleeLiveIn func(sym string) uint16
 }
 
@@ -416,8 +422,8 @@ func transferYmmHi(raw string, liveAfter uint16, opts ymmHiOpts) (uint16, bool) 
 		return liveAfter, false
 	}
 
-	// Pure-write instructions overwrite full 128-bit vN/qN without reading destination.
-	kills := pureWriteKills(op, fields)
+	// Pure-write instructions overwrite full 128-bit vN/qN (and dN/sN for ldr when ldrKillsHi) without reading destination.
+	kills := pureWriteKills(op, fields, opts.ldrKillsHi)
 	reads := allHi &^ kills
 	// If any destination register also appears in a source operand, it is read too.
 	if kills != 0 {
@@ -447,7 +453,7 @@ func parseMoviZero16BHi(fields []string) (int, bool) {
 	return n, true
 }
 
-func pureWriteKills(op string, fields []string) uint16 {
+func pureWriteKills(op string, fields []string, ldrKillsHi bool) uint16 {
 	if len(fields) < 3 {
 		return 0
 	}
@@ -455,6 +461,14 @@ func pureWriteKills(op string, fields []string) uint16 {
 	case "ldr":
 		if n, ok := parseScalarReg(fields[1], 'q'); ok && n >= 16 {
 			return 1 << uint(n-16)
+		}
+		if ldrKillsHi {
+			if n, ok := parseScalarReg(fields[1], 'd'); ok && n >= 16 {
+				return 1 << uint(n-16)
+			}
+			if n, ok := parseScalarReg(fields[1], 's'); ok && n >= 16 {
+				return 1 << uint(n-16)
+			}
 		}
 	case "ldp":
 		if len(fields) >= 4 {

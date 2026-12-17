@@ -206,6 +206,12 @@ type Arm64Lifter struct {
 	ymmMaskScratch bool
 	// eflagsCallDead enables dead-flag optimizations in fpCompareFlags and ALU auxiliary scratch (default off).
 	eflagsCallDead bool
+	// simdMovmsk enables NEON bit-pack lowering for MOVMSKPS/VMOVMSKPS (default off).
+	simdMovmsk bool
+	// noNoopMov skips redundant `mov vD.16b, vD.16b` in liftAvxScalarAlu when D == S (default off).
+	noNoopMov bool
+	// memOperandScratch avoids spilling q30 on memory operands when a free scratch is available (default off).
+	memOperandScratch bool
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
@@ -438,11 +444,14 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 		return nil
 	}
 	return &Arm64Lifter{
-		knownFuncs:     l.knownFuncs,
-		noTSO:          l.noTSO,
-		inlineHostCtx:  l.inlineHostCtx,
-		ymmMaskScratch: l.ymmMaskScratch,
-		eflagsCallDead: l.eflagsCallDead,
+		knownFuncs:        l.knownFuncs,
+		noTSO:             l.noTSO,
+		inlineHostCtx:     l.inlineHostCtx,
+		ymmMaskScratch:    l.ymmMaskScratch,
+		eflagsCallDead:    l.eflagsCallDead,
+		simdMovmsk:        l.simdMovmsk,
+		noNoopMov:         l.noNoopMov,
+		memOperandScratch: l.memOperandScratch,
 	}
 }
 

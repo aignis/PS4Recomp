@@ -86,6 +86,7 @@ type AsmEmitter struct {
 	foldEaX16        bool
 	coalesceX26Stack bool
 	ymmHiLiveness    bool
+	ldrKillsHi       bool
 	// unresolved describes every import slot (PLT stub and GOT slot address) that no host
 	// shim and no loaded module satisfies. Each one is bound to shim_unresolved_stub.
 	unresolved map[uint64]unresolvedImport
@@ -594,6 +595,7 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 		if e.ymmHiLiveness && len(fnBlocks) > 0 {
 			opts := ymmHiOpts{
 				retLiveMask: fn.YmmMask & 0x00ff,
+				ldrKillsHi:  e.ldrKillsHi,
 				calleeLiveIn: func(sym string) uint16 {
 					if strings.HasPrefix(sym, "_fn_0x") && d != nil && d.Functions != nil {
 						if targetAddr, err := strconv.ParseUint(sym[6:], 16, 64); err == nil {

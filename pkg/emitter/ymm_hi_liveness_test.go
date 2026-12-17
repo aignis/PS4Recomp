@@ -207,8 +207,42 @@ func TestYmmHiLivenessFlagDefaultOff(t *testing.T) {
 	if e.ymmHiLiveness {
 		t.Fatalf("expected ymmHiLiveness default false")
 	}
+	if e.ldrKillsHi {
+		t.Fatalf("expected ldrKillsHi default false")
+	}
 	e.SetYmmHiLiveness(true)
 	if !e.ymmHiLiveness {
 		t.Fatalf("expected ymmHiLiveness true after SetYmmHiLiveness(true)")
+	}
+	e.SetLdrKillsHi(true)
+	if !e.ldrKillsHi {
+		t.Fatalf("expected ldrKillsHi true after SetLdrKillsHi(true)")
+	}
+}
+
+func TestLdrKillsHi(t *testing.T) {
+	in := []asmBlock{
+		{
+			label: "L_fn_0x1_loc_0x1",
+			lines: []string{
+				"    movi v16.16b, #0",
+				"    movi v17.16b, #0",
+				"    ldr s16, [x28, x16]",
+				"    ldr d17, [x28, x16]",
+				"    fadd v0.4s, v0.4s, v16.4s",
+				"    fadd v1.4s, v1.4s, v17.4s",
+				"    ret",
+			},
+		},
+	}
+	// Default off: s16/d17 loads do not kill v16/v17 hi, so movi stays.
+	gotOff, statsOff := optimizeYmmHiFunc(in, ymmHiOpts{retLiveMask: 0, ldrKillsHi: false})
+	if statsOff.removedMovi != 0 || len(gotOff[0].lines) != len(in[0].lines) {
+		t.Fatalf("expected 0 removed when ldrKillsHi=false, got stats=%+v", statsOff)
+	}
+	// Enabled: both movi v16.16b, #0 and movi v17.16b, #0 are dead before ldr s16/d17.
+	gotOn, statsOn := optimizeYmmHiFunc(in, ymmHiOpts{retLiveMask: 0, ldrKillsHi: true})
+	if statsOn.removedMovi != 2 || len(gotOn[0].lines) != len(in[0].lines)-2 {
+		t.Fatalf("expected 2 removed when ldrKillsHi=true, got stats=%+v lines=%v", statsOn, gotOn[0].lines)
 	}
 }

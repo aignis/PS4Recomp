@@ -25,6 +25,36 @@ func (l *Arm64Lifter) SetEflagsCallDead(on bool) {
 	l.eflagsCallDead = on
 }
 
+// SetSimdMovmsk enables or disables NEON bit-pack lowering for MOVMSKPS/VMOVMSKPS.
+func (l *Arm64Lifter) SetSimdMovmsk(on bool) {
+	l.simdMovmsk = on
+}
+
+// SimdMovmsk reports whether NEON bit-pack lowering for MOVMSKPS/VMOVMSKPS is enabled.
+func (l *Arm64Lifter) SimdMovmsk() bool {
+	return l != nil && l.simdMovmsk
+}
+
+// SetNoNoopMov enables or disables skipping redundant mov vD.16b, vD.16b in liftAvxScalarAlu.
+func (l *Arm64Lifter) SetNoNoopMov(on bool) {
+	l.noNoopMov = on
+}
+
+// NoNoopMov reports whether skipping redundant mov vD.16b, vD.16b is enabled.
+func (l *Arm64Lifter) NoNoopMov() bool {
+	return l != nil && l.noNoopMov
+}
+
+// SetMemOperandScratch enables or disables free-register scratch for memory operands in fixUpperHalves.
+func (l *Arm64Lifter) SetMemOperandScratch(on bool) {
+	l.memOperandScratch = on
+}
+
+// MemOperandScratch reports whether memOperandScratch is enabled.
+func (l *Arm64Lifter) MemOperandScratch() bool {
+	return l != nil && l.memOperandScratch
+}
+
 // Host-owned GuestContext prefix from PS4Recomp 90b3df8. Never read FS:[0x70].
 func (l *Arm64Lifter) hostContext(reg string) []string {
 	if l != nil && l.inlineHostCtx {

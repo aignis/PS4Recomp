@@ -3121,35 +3121,63 @@ func (l *Arm64Lifter) liftMovmskps(inst disasm.Instruction, nextPC uint64, lines
 		return lines, nil
 	}
 
-	lines = append(lines,
-		fmt.Sprintf("    umov w16, %s.s[0]", sLowV),
-		"    lsr w16, w16, #31",
-		fmt.Sprintf("    umov w17, %s.s[1]", sLowV),
-		"    ubfx w17, w17, #31, #1",
-		"    orr w16, w16, w17, lsl #1",
-		fmt.Sprintf("    umov w17, %s.s[2]", sLowV),
-		"    ubfx w17, w17, #31, #1",
-		"    orr w16, w16, w17, lsl #2",
-		fmt.Sprintf("    umov w17, %s.s[3]", sLowV),
-		"    ubfx w17, w17, #31, #1",
-		"    orr w16, w16, w17, lsl #3",
-	)
-
-	if isYmm {
+	if l.simdMovmsk {
+		if isYmm {
+			lines = append(lines,
+				fmt.Sprintf("    cmlt v28.4s, %s.4s, #0", sLowV),
+				fmt.Sprintf("    cmlt v29.4s, %s.4s, #0", sHighV),
+				"    uzp1 v28.8h, v28.8h, v29.8h",
+				"    uzp1 v28.16b, v28.16b, v28.16b",
+				"    fmov x16, d28",
+				"    and x16, x16, #0x0101010101010101",
+				"    orr x16, x16, x16, lsr #7",
+				"    orr x16, x16, x16, lsr #14",
+				"    orr x16, x16, x16, lsr #28",
+				"    and w16, w16, #0xff",
+			)
+		} else {
+			lines = append(lines,
+				fmt.Sprintf("    cmlt v28.4s, %s.4s, #0", sLowV),
+				"    uzp1 v28.8h, v28.8h, v28.8h",
+				"    uzp1 v28.16b, v28.16b, v28.16b",
+				"    fmov w16, s28",
+				"    and w16, w16, #0x01010101",
+				"    orr w16, w16, w16, lsr #7",
+				"    orr w16, w16, w16, lsr #14",
+				"    and w16, w16, #0xf",
+			)
+		}
+	} else {
 		lines = append(lines,
-			fmt.Sprintf("    umov w17, %s.s[0]", sHighV),
+			fmt.Sprintf("    umov w16, %s.s[0]", sLowV),
+			"    lsr w16, w16, #31",
+			fmt.Sprintf("    umov w17, %s.s[1]", sLowV),
 			"    ubfx w17, w17, #31, #1",
-			"    orr w16, w16, w17, lsl #4",
-			fmt.Sprintf("    umov w17, %s.s[1]", sHighV),
+			"    orr w16, w16, w17, lsl #1",
+			fmt.Sprintf("    umov w17, %s.s[2]", sLowV),
 			"    ubfx w17, w17, #31, #1",
-			"    orr w16, w16, w17, lsl #5",
-			fmt.Sprintf("    umov w17, %s.s[2]", sHighV),
+			"    orr w16, w16, w17, lsl #2",
+			fmt.Sprintf("    umov w17, %s.s[3]", sLowV),
 			"    ubfx w17, w17, #31, #1",
-			"    orr w16, w16, w17, lsl #6",
-			fmt.Sprintf("    umov w17, %s.s[3]", sHighV),
-			"    ubfx w17, w17, #31, #1",
-			"    orr w16, w16, w17, lsl #7",
+			"    orr w16, w16, w17, lsl #3",
 		)
+
+		if isYmm {
+			lines = append(lines,
+				fmt.Sprintf("    umov w17, %s.s[0]", sHighV),
+				"    ubfx w17, w17, #31, #1",
+				"    orr w16, w16, w17, lsl #4",
+				fmt.Sprintf("    umov w17, %s.s[1]", sHighV),
+				"    ubfx w17, w17, #31, #1",
+				"    orr w16, w16, w17, lsl #5",
+				fmt.Sprintf("    umov w17, %s.s[2]", sHighV),
+				"    ubfx w17, w17, #31, #1",
+				"    orr w16, w16, w17, lsl #6",
+				fmt.Sprintf("    umov w17, %s.s[3]", sHighV),
+				"    ubfx w17, w17, #31, #1",
+				"    orr w16, w16, w17, lsl #7",
+			)
+		}
 	}
 
 	storeCode, okStore := writeRegFrom(dstReg, "x16", "w16")
